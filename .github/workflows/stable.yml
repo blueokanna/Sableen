@@ -211,7 +211,21 @@ jobs:
         timeout-minutes: 18
         env:
           SIMULATOR_UDID: ${{ steps.simulator.outputs.udid }}
-        run: flutter test --no-pub "--dart-define=SABLEEN_VERIFY_PLAYBACK=$SABLEEN_VERIFY_PLAYBACK" integration_test/playback_test.dart -d "$SIMULATOR_UDID"
+        run: |
+          set -euo pipefail
+          logs="$RUNNER_TEMP/ios-test-logs"
+          mkdir -p "$logs"
+          flutter --verbose test --no-pub --reporter expanded \
+            "--dart-define=SABLEEN_VERIFY_PLAYBACK=$SABLEEN_VERIFY_PLAYBACK" \
+            integration_test/playback_test.dart -d "$SIMULATOR_UDID" 2>&1 | tee "$logs/flutter.log"
+      - name: Preserve iOS simulator diagnostics
+        if: matrix.platform == 'ios' && failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ios-simulator-diagnostics
+          path: ${{ runner.temp }}/ios-test-logs
+          if-no-files-found: ignore
+          retention-days: 2
 
   android:
     needs: [quality, sources]
