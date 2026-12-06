@@ -16,13 +16,6 @@ String mediaUrl(Episode episode) {
         .resolve('assets/assets/renditions/${episode.sha256}.mp4')
         .toString();
   }
-  if (episode.sha256 != null &&
-      web.document.querySelector('meta[name="sableen-offline-worker"]') !=
-          null) {
-    return Uri.parse(web.document.baseURI)
-        .resolve('media/${episode.sha256}.mp4')
-        .toString();
-  }
   return episode.url;
 }
 
@@ -218,7 +211,7 @@ class DownloadQueue extends ChangeNotifier {
         final stored = await cache.match(partKey).toDart;
         var part = await stored?.blob().toDart;
         if (part == null || part.size != end - pos) {
-          part = await _fetchPart(job, key, pos, end);
+          part = await _fetchPart(job, pos, end);
           if (part.size == size) {
             parts
               ..clear()
@@ -258,16 +251,9 @@ class DownloadQueue extends ChangeNotifier {
     }
   }
 
-  Future<web.Blob> _fetchPart(
-    EpisodeDownload job,
-    String key,
-    int pos,
-    int end,
-  ) async {
+  Future<web.Blob> _fetchPart(EpisodeDownload job, int pos, int end) async {
     final e = job.episode;
-    final sources = e.url.startsWith('asset:///assets/renditions/')
-        ? [mediaUrl(e)]
-        : [key, e.url, ...?e.mirrors];
+    final sources = [mediaUrl(e), ...?e.mirrors];
     for (final url in sources) {
       for (var attempt = 0; attempt < 3; attempt++) {
         if (job.state != DownloadState.fetching) throw StateError('Paused');
@@ -277,10 +263,7 @@ class DownloadQueue extends ChangeNotifier {
           () => controller.abort(),
         );
         try {
-          final headers = web.Headers();
-          if (end - pos != e.bytes) {
-            headers.set('Range', 'bytes=$pos-${end - 1}');
-          }
+          final headers = web.Headers()..set('Range', 'bytes=$pos-${end - 1}');
           final res = await web.window
               .fetch(
                 url.toJS,
@@ -288,6 +271,7 @@ class DownloadQueue extends ChangeNotifier {
                   headers: headers,
                   signal: controller.signal,
                   credentials: 'omit',
+                  redirect: 'error',
                 ),
               )
               .toDart;
@@ -298,8 +282,13 @@ class DownloadQueue extends ChangeNotifier {
                       'bytes $pos-${end - 1}/${e.bytes}')) {
             throw StateError('HTTP ${res.status}');
           }
+          final expected = res.status == 206 ? end - pos : e.bytes;
+          final length = res.headers.get('Content-Length');
+          if (length != null && int.tryParse(length) != expected) {
+            throw const FormatException('Content length');
+          }
           final blob = await res.blob().toDart;
-          if (blob.size != (res.status == 206 ? end - pos : e.bytes)) {
+          if (blob.size != expected) {
             throw const FormatException('Content length');
           }
           return blob;

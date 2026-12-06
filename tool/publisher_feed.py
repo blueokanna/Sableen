@@ -28,7 +28,10 @@ def unique_fields(pairs):
 
 
 def parse_feed(data):
-    doc = json.loads(data, object_pairs_hook=unique_fields)
+    try:
+        doc = json.loads(data, object_pairs_hook=unique_fields)
+    except RecursionError:
+        raise ValueError('Publisher feed exceeds the JSON nesting limit') from None
     if (not isinstance(doc, dict) or type(doc.get('version')) is not int or doc['version'] != 1
             or not isinstance(doc.get('episodes'), list) or not doc['episodes']):
         raise ValueError('Expected a version 1 publisher episode feed')
@@ -65,13 +68,15 @@ def parse_feed(data):
     return shows
 
 
-def load_feed(url):
-    if not url:
-        return {}
+def download_feed(url):
     status, body = fetch_https(url, limit=64 << 20, timeout=60)
     if status != 200:
         raise ValueError(f'Publisher feed returned HTTP {status}')
-    return parse_feed(body)
+    return body
+
+
+def load_feed(url):
+    return parse_feed(download_feed(url)) if url else {}
 
 
 def catalog_inventory():

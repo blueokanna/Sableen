@@ -11,7 +11,7 @@ import time
 from urllib.parse import urlsplit
 from html.parser import HTMLParser
 from pathlib import Path
-from publisher_feed import RANKS, ROOT, load_feed
+from publisher_feed import RANKS, ROOT, catalog_inventory, check_inventory, load_feed
 from source_http import fetch_https, public_url
 
 
@@ -502,11 +502,9 @@ def main():
     feed = load_feed(feed_url)
     existing = {}
     if feed_url:
+        check_inventory(feed, catalog_inventory())
         for category in RANKS:
             existing[category] = json.loads((ROOT / f'{category}.json').read_bytes())['dramas']
-        unknown = feed.keys() - {d['id'] for dramas in existing.values() for d in dramas}
-        if unknown:
-            raise ValueError(f'Publisher feed contains series outside these catalogs: {sorted(unknown)}')
     with (concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool,
           concurrent.futures.ThreadPoolExecutor(max_workers=2) as images):
         for category, slug in RANKS.items():

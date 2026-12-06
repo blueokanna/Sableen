@@ -33,7 +33,7 @@ flutter test --no-pub test
 python -m unittest discover -s tool/ci -p "test_*.py"
 ```
 
-The workflow specifies system dependencies, compiler invocations and playback tests for Windows, Linux, macOS, iOS, Android and Web. The Web archive includes the Rust Wasm module, Flutter frontend and same-origin media. Serve it over HTTPS with HTTP byte-range support. Serve Wasm as `application/wasm` and set `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: credentialless`. [Build workflow](.github/workflows/stable.yml) · [Web asset staging](tool/stage_web_media.py)
+The workflow specifies system dependencies, compiler invocations and playback tests for Windows, Linux, macOS, iOS, Android and Web. The Web ZIP contains the Rust Wasm module, Flutter frontend and offline app shell. The browser streams episodes from the media CDN and verifies SHA-256 before saving offline copies. Serve the app over HTTPS with HTTP byte-range support. Serve Wasm as `application/wasm` and set `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: credentialless`. [Build workflow](.github/workflows/stable.yml) · [Web asset staging](tool/stage_web.py)
 
 ## Media verification
 
@@ -53,7 +53,7 @@ A publisher can supply a public HTTPS feed through `SABLEEN_PUBLISHER_FEED`. The
 
 ### Obtaining a publisher feed
 
-Request a complete season manifest from the rights holder or an authorized content supplier. Delivery requires stable HTTPS MP4s reachable from GitHub-hosted runners, file SHA-256 digests, full-cut durations and episode order. Supply at least one Full HD rendition per episode, preferably in H.264. Confirm that the license covers playback on all six targets, offline downloads and redistribution of media in the Web archive.
+Request a complete season manifest from the rights holder or an authorized content supplier. Delivery requires stable HTTPS MP4 URLs that GitHub-hosted runners can reach directly, file SHA-256 digests, full-cut durations and episode order. Supply at least one Full HD rendition per episode, preferably in H.264. Files streamed directly in the browser must support HTTP `206`, `Access-Control-Allow-Origin: *` and expose `Content-Range` through `Access-Control-Expose-Headers`. Confirm that the license covers playback on all six targets and offline downloads.
 
 `hongguoTV` uses third-party services at runtime. The bundled ShortDrama Player backend uses episodes available on the official website. Pangle documents its content SDK for Android and iOS and requires application approval. Ask the provider specifically about cross-platform file delivery and distribution rights. [hongguoTV](https://github.com/N3urda/hongguoTV) · [ShortDrama Player](https://github.com/zuomeizuoyang/shortdrama-player) · [Content SDK onboarding](https://www.csjplatform.com/en/supportcenter/28549)
 
@@ -72,7 +72,7 @@ During catalog preparation, FFmpeg with a compatible decoder can convert SDR Byt
 
 Pull requests run verification. For pushes to `main` and manual runs on `main`, publication requires successful quality checks, builds and tests on all six platforms, media verification and digest checks for all four packages. The workflow generates build provenance, compares the draft Release asset digests returned by GitHub with the tested files, and rechecks the `main` commit before publication. [Release workflow](.github/workflows/stable.yml) · [Draft and asset verification](tool/ci/release.py)
 
-When media verification fails, platform jobs still build the app and run installation and catalog checks. Publisher playback tests, distribution signing and package uploads require successful media verification. Actions records the failure in the `source-measurements` artifact.
+Media verification checks full episode coverage before running parallel batches of up to 200 episodes. Every batch verifies the same publisher feed SHA-256. See `source-plan` for preflight failures and `source-measurements-*` for batch results. Platform jobs still build the app and run installation and catalog checks. Publisher playback tests, distribution signing and package uploads require successful media verification.
 
 | Platform | Distribution | Verification |
 | --- | --- | --- |

@@ -109,21 +109,76 @@ jobs:
         if: needs.sources.result == 'success'
         with: {file: Sableen-windows-x64-setup.exe}
 
-  sources:
+  source-plan:
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 8
+    outputs:
+      shards: ${{ steps.plan.outputs.shards }}
+      feed_sha256: ${{ steps.plan.outputs.feed_sha256 }}
     env:
       SABLEEN_PUBLISHER_FEED: ${{ vars.SABLEEN_PUBLISHER_FEED }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with: {persist-credentials: false}
+      - id: plan
+        run: |
+          python3 tool/ci/check_streams.py --plan --report source-plan.json
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+
+          plan = json.loads(Path('source-plan.json').read_bytes())
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as out:
+              print('shards=' + json.dumps(plan['shards']), file=out)
+              print('feed_sha256=' + plan['feed_sha256'], file=out)
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: ${{ failure() && hashFiles('source-plan.json') != '' }}
+        with:
+          name: source-plan
+          path: source-plan.json
+
+  source-files:
+    needs: source-plan
+    if: needs.source-plan.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix:
+        shard: ${{ fromJSON(needs.source-plan.outputs.shards || '["unplanned"]') }}
+    env:
+      SABLEEN_PUBLISHER_FEED: ${{ vars.SABLEEN_PUBLISHER_FEED }}
+      SOURCE_SHARD: ${{ matrix.shard }}
+      FEED_SHA256: ${{ needs.source-plan.outputs.feed_sha256 }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {persist-credentials: false}
       - run: sudo apt-get update && sudo apt-get install -y ffmpeg
-      - run: python3 tool/ci/check_streams.py --require-episodes --report source-measurements.json
+      - run: |
+          python3 tool/ci/check_streams.py --require-episodes --shard "$SOURCE_SHARD" \
+            --feed-sha256 "$FEED_SHA256" --report source-measurements.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: ${{ !cancelled() && hashFiles('source-measurements.json') != '' }}
         with:
-          name: source-measurements
+          name: source-measurements-${{ matrix.shard }}
           path: source-measurements.json
+
+  sources:
+    needs: [source-plan, source-files]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - env:
+          PLAN_RESULT: ${{ needs.source-plan.result }}
+          FILES_RESULT: ${{ needs.source-files.result }}
+        run: |
+          if [[ "$PLAN_RESULT" != success || "$FILES_RESULT" != success ]]; then
+            printf 'Source plan %s, media verification %s\n' "$PLAN_RESULT" "$FILES_RESULT"
+            exit 1
+          fi
 
   linux:
     needs: [quality, sources]
@@ -240,7 +295,18 @@ jobs:
       - uses: ./.github/actions/setup
       - name: Build Android release with the release plugin registrant
         run: |
-          flutter build apk --release
+          set -o pipefail
+          log="$RUNNER_TEMP/android-release-build.log"
+          for delay in 20 60 0; do
+            if flutter build apk --release 2>&1 | tee "$log"; then
+              break
+            fi
+            if [[ "$delay" == 0 ]] || ! grep -Eq 'Received status code (429|500|502|503|504) from server' "$log"; then
+              exit 1
+            fi
+            printf 'Gradle artifact server returned a transient HTTP error. Retrying in %s seconds.\n' "$delay"
+            sleep "$delay"
+          done
           git diff --exit-code -- pubspec.lock rust/Cargo.lock
       - name: Prepare universal APK
         run: |
@@ -313,9 +379,8 @@ jobs:
           flutter build web --release --no-pub --no-web-resources-cdn
           cmp web/pkg/rust_lib_sableen_bg.wasm build/web/pkg/rust_lib_sableen_bg.wasm
           python3 tool/ci/verify_assets.py build/web/assets
-      - name: Stage verified episode files and offline resources
-        if: needs.sources.result == 'success'
-        run: python3 tool/stage_web_media.py build/web
+      - name: Stage Web offline resources
+        run: python3 tool/stage_web.py build/web
       - name: Test the distribution archive in Chrome
         run: |
           mkdir dist

@@ -33,7 +33,7 @@ flutter test --no-pub test
 python -m unittest discover -s tool/ci -p "test_*.py"
 ```
 
-Windows、Linux、macOS、iOS、Android 和 Web 的编译命令、系统依赖与播放测试见工作流。Web 发行包包含 Rust Wasm、Flutter 前端和同源媒体。部署时使用支持 HTTP 字节范围请求的 HTTPS 静态服务器，以 `application/wasm` 提供 Wasm，并配置 `Cross-Origin-Opener-Policy: same-origin` 与 `Cross-Origin-Embedder-Policy: credentialless`。[构建工作流](.github/workflows/stable.yml) · [Web 资源打包](tool/stage_web_media.py)
+Windows、Linux、macOS、iOS、Android 和 Web 的编译命令、系统依赖与播放测试见工作流。Web ZIP 包含 Rust Wasm、Flutter 前端和离线应用资源。浏览器按需从片源 CDN 读取正片，离线下载通过 SHA-256 核验后保存。部署时使用支持 HTTP 字节范围请求的 HTTPS 静态服务器，以 `application/wasm` 提供 Wasm，并配置 `Cross-Origin-Opener-Policy: same-origin` 与 `Cross-Origin-Embedder-Policy: credentialless`。[构建工作流](.github/workflows/stable.yml) · [Web 资源打包](tool/stage_web.py)
 
 ## 片源验收
 
@@ -53,7 +53,7 @@ python tool/ci/check_streams.py --probe-public https://hongguoduanju.com/player/
 
 ### 向内容方取得片源
 
-向权利人或获授权的内容供应商索取全季交付清单。交付应包含可由 GitHub 托管 runner 读取的稳定 HTTPS MP4、每个文件的 SHA-256、正片时长以及分集顺序。每集至少提供一档 Full HD，建议直接提供 H.264。确认授权覆盖六端播放、离线保存和 Web 发行包中的媒体分发。
+向权利人或获授权的内容供应商索取全季交付清单。清单应包含 GitHub 托管 runner 可直接读取的稳定 HTTPS MP4 地址、每个文件的 SHA-256、正片时长和分集顺序。每集至少提供一档 Full HD，优先交付 H.264。供 Web 直接使用的文件须支持 HTTP `206`、`Access-Control-Allow-Origin: *`，并通过 `Access-Control-Expose-Headers` 公开 `Content-Range`。确认授权覆盖六端播放及离线保存。
 
 `hongguoTV` 依赖运行时第三方服务，ShortDrama Player 的内置后端使用官网开放集。穿山甲内容 SDK 的公开接入文档覆盖 Android 和 iOS，并要求应用资质审核。需要跨平台文件交付时，向内容方确认授权和交付方式。[hongguoTV](https://github.com/N3urda/hongguoTV) · [ShortDrama Player](https://github.com/zuomeizuoyang/shortdrama-player) · [内容 SDK 接入说明](https://www.csjplatform.com/supportcenter/28549)
 
@@ -72,7 +72,7 @@ python tool/ci/check_streams.py --require-episodes --report source-measurements.
 
 拉取请求运行验证。`main` 的推送或手动运行在质量检查、六端构建与测试、片源验收及四个发行包的摘要核对全部成功后，才进入 `publish`。工作流生成构建来源证明，在草稿 Release 中核对 GitHub 返回的附件摘要，并在公开前再次检查 `main` 的提交。[发布工作流](.github/workflows/stable.yml) · [草稿与附件校验](tool/ci/release.py)
 
-片源验收失败时，平台任务继续执行编译、安装和剧单界面检查。真实片源播放测试、发行签名和附件上传等待片源验收通过。失败原因随 `source-measurements` 诊断包保存。
+片源验收先检查剧单的正片覆盖率，再按每批最多 200 集并行验证。所有批次核对同一份授权清单的 SHA-256。失败发生在预检时查看 `source-plan`，分集验收结果见 `source-measurements-*`。平台编译、安装和剧单界面检查仍会执行。真实播放测试、发行签名和附件上传须通过片源验收。
 
 | 平台 | 发行物 | 验证方式 |
 | --- | --- | --- |

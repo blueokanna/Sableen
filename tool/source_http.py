@@ -1,6 +1,10 @@
+from contextlib import nullcontext
 import ipaddress
+import json
+from pathlib import Path
 import re
 import subprocess
+import tempfile
 from urllib.parse import urlsplit
 
 
@@ -29,28 +33,41 @@ def public_url(url):
     return address.is_global and not address.is_multicast
 
 
-def fetch_https(url, *, limit, timeout, output=None):
+def fetch_https(url, *, limit, timeout, output=None, browser_range_size=None):
     if not public_url(url):
         raise ValueError('Expected a public HTTPS source URL')
-    command = ['curl', '--disable', '--silent', '--show-error', '--proto', '=https',
+    command = ['curl', '--disable', '--globoff', '--silent', '--show-error', '--proto', '=https',
                '--connect-timeout', str(min(timeout, 10)), '--max-time', str(timeout),
-               '--retry', '1', '--retry-max-time', str(timeout), '--max-filesize', str(limit),
-               '--write-out', '\n%{http_code}']
-    if output is not None:
-        command.extend(['--output', str(output)])
-    try:
-        result = subprocess.run([*command, '--', url], capture_output=True, check=True,
-                                timeout=timeout * 2 + 5)
-    except subprocess.CalledProcessError as error:
-        raise ValueError(f'Source request failed (curl exit {error.returncode})') from None
-    except subprocess.TimeoutExpired:
-        raise ValueError('Source request timed out') from None
-    body, separator, code = result.stdout.rpartition(b'\n')
-    if not separator or not re.fullmatch(rb'[1-5]\d\d', code):
-        raise ValueError('Source response has no valid HTTP status')
-    status = int(code)
-    if status == 200:
-        size = output.stat().st_size if output is not None else len(body)
+               '--retry', '1', '--retry-max-time', str(timeout), '--max-filesize', str(limit)]
+    metadata = '%{http_code}'
+    if browser_range_size is not None:
+        last = browser_range_size - 1
+        command.extend(['--range', f'{last}-{last}', '--header', 'Origin: https://sableen.invalid'])
+        metadata = '%{header_json}\n' + metadata
+    command.extend(['--write-out', metadata])
+    with tempfile.TemporaryDirectory() if output is None else nullcontext() as folder:
+        path = Path(folder) / 'body' if output is None else output
+        try:
+            result = subprocess.run([*command, '--output', str(path), '--', url], capture_output=True,
+                                    check=True, timeout=timeout * 2 + 5)
+        except subprocess.CalledProcessError as error:
+            raise ValueError(f'Source request failed (curl exit {error.returncode})') from None
+        except subprocess.TimeoutExpired:
+            raise ValueError('Source request timed out') from None
+        size = path.stat().st_size if path.exists() else 0
         if size > limit:
             raise ValueError('Source response exceeded its size limit')
+        body = path.read_bytes() if output is None and size else b''
+    raw_headers, _, code = result.stdout.rpartition(b'\n')
+    if not re.fullmatch(rb'[1-5]\d\d', code):
+        raise ValueError('Source response has no valid HTTP status')
+    status = int(code)
+    if browser_range_size is not None:
+        headers = json.loads(raw_headers)
+        exposed = {name.strip().lower() for value in headers.get('access-control-expose-headers', [])
+                   for name in value.split(',')}
+        if (status != 206 or size != 1 or headers.get('access-control-allow-origin') != ['*']
+                or exposed.isdisjoint({'*', 'content-range'})
+                or headers.get('content-range') != [f'bytes {last}-{last}/{browser_range_size}']):
+            raise ValueError('Media host did not return a browser-readable byte range')
     return status, body

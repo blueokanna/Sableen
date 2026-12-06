@@ -1,4 +1,5 @@
 import json
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -7,7 +8,8 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from refresh_catalogs import (HONGGUO, Publication, media_snapshot, playable_encodings, public_encodings,
                               published_series, published_video, quality_files)
-from check_streams import complete_series
+from check_streams import EPISODES_PER_SHARD, complete_series, require_full_inventory, verification_plan, verify_catalogs
+from source_http import fetch_https
 
 
 class PublicEpisodeTests(unittest.TestCase):
@@ -113,3 +115,54 @@ class PublicEpisodeTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'does not contain a complete file'), media_snapshot(
                         'https://media.example.org/episode.mp4'):
                     pass
+
+    def test_source_shards_cover_every_episode_and_reject_incomplete_input(self):
+        count = 2 * EPISODES_PER_SHARD + 1
+        ids = [str(n) for n in range(count)]
+        records = [{'id': item, 'sha256': 'a' * 64, 'bytes': 10, 'durationMs': 2000, 'listedMs': 2000}
+                   for item in ids]
+        show = {'id': '11', 'episode_count': count, 'published_ids': ids, 'episodes': records}
+        catalogs = {'hongguo': [show], 'comic': [dict(show, id='12')]}
+        require_full_inventory(catalogs)
+        expected = [f'{category}-{offset}' for category in catalogs for offset in range(0, count, EPISODES_PER_SHARD)]
+        self.assertEqual(verification_plan(catalogs), expected)
+        records.pop()
+        records[0]['durationMs'] = 1
+        with self.assertRaisesRegex(ValueError, '1 missing, 1 without full media'):
+            require_full_inventory(catalogs)
+
+    def test_browser_range_verifies_origin_exposed_header_and_file_length(self):
+        headers = {'access-control-allow-origin': ['*'], 'access-control-expose-headers': ['Content-Range'],
+                   'content-range': ['bytes 199-199/200']}
+
+        def response(command, **kwargs):
+            self.assertEqual(command[command.index('--range') + 1], '199-199')
+            Path(command[command.index('--output') + 1]).write_bytes(b'x')
+            return subprocess.CompletedProcess(command, 0, json.dumps(headers).encode() + b'\n206')
+
+        url = 'https://media.example.org/episode.mp4'
+        with patch('source_http.subprocess.run', side_effect=response):
+            self.assertEqual(fetch_https(url, limit=1, timeout=3, browser_range_size=200), (206, b'x'))
+            for name, value in [('access-control-allow-origin', ['https://one-site.example']),
+                                ('access-control-expose-headers', ['Content-Length']),
+                                ('content-range', ['bytes 199-199/201'])]:
+                with self.subTest(name=name), patch.dict(headers, {name: value}):
+                    with self.assertRaisesRegex(ValueError, 'browser-readable byte range'):
+                        fetch_https(url, limit=1, timeout=3, browser_range_size=200)
+
+    def test_shard_requires_its_episode_to_match_the_verified_season_position(self):
+        count = EPISODES_PER_SHARD + 1
+        ids = [str(n) for n in range(1, count + 1)]
+        show = {'id': '11', 'episode_count': count, 'published_ids': ids, 'episodes': [{'id': item} for item in ids]}
+        season = {'numberOfEpisodes': count, 'published_ids': ids, 'episode': []}
+        report = {}
+        track = {'series_id': '11', 'episode_id': ids[-1], 'episode_number': count, 'full': True,
+                 'full_hd': True, 'missing_published_sizes': []}
+        with (patch('builtins.print'), patch('check_streams.published_series', return_value=season),
+              patch('check_streams.check', return_value=track) as check):
+            self.assertEqual(verify_catalogs({'hongguo': [show]}, {}, report, [], strict=True,
+                                             shard=f'hongguo-{EPISODES_PER_SHARD}'), [])
+            check.assert_called_once_with(('11', {'id': ids[-1]}), {}, {'11': set()}, verify_web=True)
+            track['episode_number'] = 1
+            with self.assertRaisesRegex(ValueError, 'Stale episode identity or order'):
+                verify_catalogs({'hongguo': [show]}, {}, report, [], strict=True, shard=f'hongguo-{EPISODES_PER_SHARD}')

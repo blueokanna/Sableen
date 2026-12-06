@@ -9,6 +9,7 @@ from pathlib import Path
 
 PACKAGES = ('Sableen-android-universal.apk', 'Sableen-ubuntu24-amd64.deb',
             'Sableen-web.zip', 'Sableen-windows-x64-setup.exe')
+MAX_ASSET_BYTES = 2 << 30
 
 
 def digest(path):
@@ -29,6 +30,8 @@ def verify(incoming, output):
         check = folder / (name + '.sha256')
         if any(p.is_symlink() or not p.is_file() for p in (package, check)) or not package.stat().st_size:
             raise ValueError(f'Invalid package {name}')
+        if package.stat().st_size >= MAX_ASSET_BYTES:
+            raise ValueError(f'{name} exceeds the GitHub Release asset limit of less than 2 GiB')
         checksum = digest(package)
         # GNU sha256sum marks binary mode with '*', the default on Windows.
         records = (f'{checksum}  {name}\n', f'{checksum} *{name}\n')

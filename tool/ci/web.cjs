@@ -38,6 +38,11 @@ function fullEpisodes(drama) {
   return drama.published_ids.map(id => files.get(id));
 }
 
+function playbackSource(episode, renditions, base) {
+  const converted = renditions[episode.sha256];
+  return new URL(converted ? `assets/assets/renditions/${converted.sha256}.mp4` : episode.url, base).href;
+}
+
 async function checkEpisodeTransition(browser, url, drama, renditions) {
   const episodes = fullEpisodes(drama);
   const index = episodes.findIndex(Boolean);
@@ -51,12 +56,12 @@ async function checkEpisodeTransition(browser, url, drama, renditions) {
     await page.waitForFunction(() => document.querySelector('video')?.currentTime > .25);
     const element = await page.locator('video').elementHandle();
     const original = await element.evaluate(v => v.currentSrc);
-    const filename = e => `${renditions[e.sha256]?.sha256 ?? e.sha256}.mp4`;
-    assert(new URL(original).pathname.endsWith('/' + filename(episodes[index])));
+    assert.equal(original, playbackSource(episodes[index], renditions, url));
+    const next = playbackSource(episodes[index + 1], renditions, url);
     // Trigger the real ended event and observe the next source playing in the same view.
     await element.evaluate(v => { v.currentTime = v.duration - .5; });
-    await page.waitForFunction(({element, expected}) => element.isConnected && element.currentSrc.endsWith('/' + expected) &&
-      !element.paused && element.videoWidth > 0 && element.currentTime > .25, {element, expected: filename(episodes[index + 1])});
+    await page.waitForFunction(({element, next}) => element.isConnected && element.currentSrc === next &&
+      !element.paused && element.videoWidth > 0 && element.currentTime > .25, {element, next});
     const {width, height} = await page.evaluate(() => ({width: innerWidth, height: innerHeight}));
     await page.mouse.move(width / 2, height * .35);
     await page.mouse.down();
@@ -68,8 +73,8 @@ async function checkEpisodeTransition(browser, url, drama, renditions) {
     await page.mouse.down();
     await page.mouse.move(width / 2, height * .35, {steps: 8});
     await page.mouse.up();
-    await page.waitForFunction(({element, expected}) => element.isConnected && element.currentSrc.endsWith('/' + expected) &&
-      !element.paused && element.videoWidth > 0 && element.currentTime > .25, {element, expected: filename(episodes[index + 1])});
+    await page.waitForFunction(({element, next}) => element.isConnected && element.currentSrc === next &&
+      !element.paused && element.videoWidth > 0 && element.currentTime > .25, {element, next});
     await page.mouse.move(80, 75);
     await page.getByRole('button', {name: '选集'}).press('Enter');
     if (index % 15 === 14) {

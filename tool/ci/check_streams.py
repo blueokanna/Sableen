@@ -1,6 +1,7 @@
 """Verify the bundled Hongguo media against its public player metadata."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import json
 import os
 import re
@@ -9,10 +10,14 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from publisher_feed import load_feed
+from publisher_feed import download_feed, parse_feed
 from refresh_catalogs import (COMPATIBILITY_CODECS, HONGGUO, PLAYER_PAGE, RANKS, ROOT, decode_end, episode_sources,
-                              fingerprint, listed_ms, media_snapshot, publication, public_encodings, published_series,
-                              published_video, video_track)
+                              fingerprint, has_full_file, listed_ms, media_snapshot, publication, public_encodings,
+                              published_series, published_video, video_track)
+from source_http import fetch_https
+
+
+EPISODES_PER_SHARD = 200
 
 
 def check_file(path, source_hash):
@@ -32,7 +37,7 @@ def check_file(path, source_hash):
     return duration, width, height, codec
 
 
-def check(record, feed=None, listed_pages=None):
+def check(record, feed=None, listed_pages=None, *, verify_web=False):
     series, episode = record
     page = episode['page']
     if not re.fullmatch(re.escape(HONGGUO) + rf'/player/{re.escape(series)}(?:/{re.escape(episode["id"])})?', page):
@@ -59,6 +64,9 @@ def check(record, feed=None, listed_pages=None):
         if any(episode.get(key) != value for key, value in fingerprint(path).items()):
             raise ValueError(f'Media bytes changed on {page}')
         measured, width, height, codec = check_file(path, episode['sha256'])
+    if verify_web and codec == 'avc1':
+        for url in [media, *episode.get('mirrors', [])]:
+            fetch_https(url, limit=1, timeout=15, browser_range_size=episode['bytes'])
     sizes = set()
     checked_urls = {media, *episode.get('mirrors', [])}
     for encoding in episode.get('encodings', []):
@@ -75,6 +83,8 @@ def check(record, feed=None, listed_pages=None):
                 if (abs(duration - measured) > 250 or (tag != 'avc1' and tag not in COMPATIBILITY_CODECS)
                         or (abs(duration - listed) <= 1000) != (abs(measured - listed) <= 1000)):
                     raise ValueError(f'Non-interchangeable encoding on {page}')
+            if verify_web and tag == 'avc1':
+                fetch_https(url, limit=1, timeout=15, browser_range_size=fields['bytes'])
         if (w, h) in sizes or encoding != {'url': url, 'width': w, 'height': h, **fields}:
             raise ValueError(f'Encoding dimensions or bytes changed on {page}')
         sizes.add((w, h))
@@ -142,46 +152,107 @@ def probe_public(page):
             'listed_ms': listed, 'files': files}
 
 
-def verify_catalogs(report, summary):
-    feed = load_feed(os.environ.get('SABLEEN_PUBLISHER_FEED'))
+def read_catalogs():
     catalogs = {p.stem for p in ROOT.glob('*.json')}
     if catalogs != set(RANKS):
         raise ValueError(f'Expected catalog files {sorted(RANKS)}, found {sorted(catalogs)} in {ROOT}')
+    return {category: json.loads((ROOT / f'{category}.json').read_bytes())['dramas'] for category in RANKS}
+
+
+def require_full_inventory(catalogs):
+    errors = []
+    for category, dramas in catalogs.items():
+        if not dramas:
+            errors.append(f'{category}: empty catalog')
+        for drama in dramas:
+            ids = drama['published_ids']
+            episodes = drama['episodes']
+            actual = {e['id'] for e in episodes}
+            required = set(ids)
+            if (len(ids) != drama['episode_count'] or len(required) != len(ids)
+                    or len(actual) != len(episodes) or actual - required):
+                errors.append(f'{category}/{drama["id"]}: invalid episode inventory')
+                continue
+            missing = len(required - actual)
+            incomplete = sum(not has_full_file(e) for e in episodes)
+            if missing or incomplete:
+                errors.append(f'{category}/{drama["id"]}: {missing} missing, {incomplete} without full media')
+    if errors:
+        raise ValueError('Import complete episode media before verification:\n' + '\n'.join(errors))
+
+
+def verification_plan(catalogs):
+    shards = [f'{category}-{start}' for category, dramas in catalogs.items()
+              for start in range(0, sum(len(drama['episodes']) for drama in dramas), EPISODES_PER_SHARD)]
+    if not 1 <= len(shards) <= 256:
+        raise ValueError(f'Source verification requires 1–256 shards, got {len(shards)}')
+    return shards
+
+
+def verify_catalogs(catalogs, feed, report, summary, *, strict=False, shard=None):
     missing = []
+    offset = 0
+    if shard is not None:
+        if shard not in verification_plan(catalogs):
+            raise ValueError(f'Unknown source shard: {shard}')
+        category, start = shard.rsplit('-', 1)
+        offset = int(start)
+        catalogs = {category: catalogs[category]}
+
     with ThreadPoolExecutor(max_workers=4) as pool:
-        for category in RANKS:
-            dramas = json.loads((ROOT / f'{category}.json').read_bytes())['dramas']
+        for category, dramas in catalogs.items():
             records = [(d['id'], e) for d in dramas for e in d['episodes']]
+            if shard is not None:
+                records = records[offset:offset + EPISODES_PER_SHARD]
+                selected = {series for series, _ in records}
+                dramas = [drama for drama in dramas if drama['id'] in selected]
             if not records:
                 raise ValueError(f'{category} has no media')
             detail_pages = [f'{HONGGUO}/detail?series_id={d["id"]}' for d in dramas]
             seasons = list(pool.map(lambda page: published_series(page, feed), detail_pages))
-            listed_pages = {d['id']: {e['url'] for e in (season or {}).get('episode', [])}
-                            for d, season in zip(dramas, seasons)}
-            tracks = list(pool.map(lambda record: check(record, feed, listed_pages), records))
+            listed_pages = {}
+            for drama, season in zip(dramas, seasons):
+                count = (season or {}).get('numberOfEpisodes')
+                if type(count) is not int or count < 1 or drama.get('episode_count') != count:
+                    raise ValueError(f'Invalid or stale episode count for {drama["id"]}')
+                if drama.get('published_ids') != season['published_ids']:
+                    raise ValueError(f'Stale episode identity or order for {drama["id"]}')
+                listed_pages[drama['id']] = {e['url'] for e in season['episode']}
+
+            def verify(record):
+                try:
+                    return check(record, feed, listed_pages, verify_web=strict)
+                except (ValueError, OSError, subprocess.SubprocessError) as error:
+                    raise ValueError(f'{record[0]}/{record[1]["id"]}: {error}') from None
+
+            tracks = []
+            report[category] = tracks
+            try:
+                tracks.extend(pool.map(verify, records))
+            except Exception:
+                pool.shutdown(cancel_futures=True)
+                raise
             complete = 0
             by_series = {d['id']: [] for d in dramas}
             for track in tracks:
                 by_series[track['series_id']].append(track)
             for drama, season in zip(dramas, seasons):
-                count = (season or {}).get('numberOfEpisodes')
-                if type(count) is not int or count < 1 or drama.get('episode_count') != count:
-                    raise ValueError(f'Invalid or stale episode count for {drama["id"]}')
+                count = season['numberOfEpisodes']
                 series_tracks = by_series[drama['id']]
                 ids = season['published_ids']
-                if drama.get('published_ids') != ids or any(
-                        not 1 <= t['episode_number'] <= count or ids[t['episode_number']-1] != t['episode_id']
-                        for t in series_tracks):
+                if any(not 1 <= t['episode_number'] <= count or ids[t['episode_number']-1] != t['episode_id']
+                       for t in series_tracks):
                     raise ValueError(f'Stale episode identity or order for {drama["id"]}')
                 complete += complete_series(series_tracks, count)
                 for t in series_tracks:
                     t['listed_episodes'] = count
-            report[category] = tracks
             full = sum(track['full'] for track in tracks)
             full_hd = sum(track['full_hd'] for track in tracks)
-            summary.append(f'| {category} | {len(records)} | {full} | {full_hd} | {complete}/{len(dramas)} |')
-            print(f'{category}: {len(records)} verified, {full} full episodes, {full_hd} at full HD, {complete}/{len(dramas)} complete series', flush=True)
-            if complete != len(dramas) or full_hd != len(records):
+            series_coverage = '—' if shard else f'{complete}/{len(dramas)}'
+            summary.append(f'| {shard or category} | {len(records)} | {full} | {full_hd} | {series_coverage} |')
+            print(f'{shard or category}: {len(records)} verified, {full} full episodes, {full_hd} at full HD', flush=True)
+            if ((shard is None and complete != len(dramas)) or full_hd != len(records)
+                    or any(t['missing_published_sizes'] for t in tracks)):
                 missing.append(category)
             for track in tracks:
                 if track['missing_published_sizes']:
@@ -197,9 +268,14 @@ def main():
     parser = argparse.ArgumentParser()
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--require-episodes', action='store_true')
+    mode.add_argument('--plan', action='store_true', help='Check catalog coverage and emit CI shards and feed digest')
     mode.add_argument('--probe-public', metavar='PLAYER_URL', help='Measure MP4s listed by one public player page')
+    parser.add_argument('--shard', help='Verify one shard from --plan')
+    parser.add_argument('--feed-sha256', help='Require the feed snapshot selected by --plan')
     parser.add_argument('--report', type=Path, help='Write verified catalogs and any failure as JSON')
     args = parser.parse_args()
+    if (args.shard or args.feed_sha256) and not args.require_episodes:
+        parser.error('--shard and --feed-sha256 require --require-episodes')
     report = {}
     summary = ['| Catalog | Files checked | Duration matched | Full 1080p | Complete series |',
                '| --- | ---: | ---: | ---: | ---: |']
@@ -208,7 +284,20 @@ def main():
             report.update(probe_public(args.probe_public))
             print(json.dumps(report, indent=2))
             return
-        missing = verify_catalogs(report, summary)
+        catalogs = read_catalogs()
+        if args.require_episodes or args.plan:
+            require_full_inventory(catalogs)
+        feed_url = os.environ.get('SABLEEN_PUBLISHER_FEED')
+        payload = download_feed(feed_url) if feed_url else b''
+        feed_hash = hashlib.sha256(payload).hexdigest()
+        if args.feed_sha256 and args.feed_sha256 != feed_hash:
+            raise ValueError('Publisher feed changed after source planning')
+        feed = parse_feed(payload) if feed_url else {}
+        if args.plan:
+            report.update(shards=verification_plan(catalogs), feed_sha256=feed_hash)
+            print(json.dumps(report, separators=(',', ':')))
+            return
+        missing = verify_catalogs(catalogs, feed, report, summary, strict=args.require_episodes, shard=args.shard)
         if args.require_episodes and missing:
             raise ValueError('Full-length 1080p or published resolution coverage incomplete for: ' + ', '.join(missing))
     except (ValueError, OSError, subprocess.SubprocessError) as error:
@@ -218,7 +307,7 @@ def main():
     finally:
         if args.report:
             args.report.write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
-        if not args.probe_public and (path := os.getenv('GITHUB_STEP_SUMMARY')):
+        if not args.probe_public and (not args.plan or 'error' in report) and (path := os.getenv('GITHUB_STEP_SUMMARY')):
             with open(path, 'a', encoding='utf-8') as f:
                 f.write('\n'.join(summary) + '\n')
 
