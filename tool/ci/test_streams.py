@@ -6,13 +6,56 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from refresh_catalogs import (HONGGUO, Publication, media_snapshot, playable_encodings, public_encodings,
-                              published_series, published_video, quality_files)
-from check_streams import EPISODES_PER_SHARD, complete_series, require_full_inventory, verification_plan, verify_catalogs
+from refresh_catalogs import (HONGGUO, Publication, canonical_public_page, media_snapshot, playable_encodings,
+                              public_encodings, published_rank, published_series, published_video, quality_files)
+from check_streams import (EPISODES_PER_SHARD, complete_series, probe_url, require_full_inventory, verification_plan,
+                           verify_catalogs)
 from source_http import fetch_https
 
 
 class PublicEpisodeTests(unittest.TestCase):
+    def test_public_page_url_normalizes_verified_routes(self):
+        detail = f'{HONGGUO}/detail?series_id=11'
+        page = f'{HONGGUO}/player/11/v1_firstEpisode'
+        self.assertEqual(canonical_public_page('https://www.hongguoduanju.com/detail/?from=web&series_id=%311#season'), detail)
+        self.assertEqual(canonical_public_page(f'{page}/?from=web#episode'), page)
+        self.assertEqual(canonical_public_page('https://www.hongguoduanju.com'), HONGGUO + '/')
+        for url in [detail + '&series_id=12', detail + '&series_id=', 'http://hongguoduanju.com/player/11',
+                    'https://hongguoduanju.com:8443/player/11', 'https://u@hongguoduanju.com/player/11',
+                    'https://hongguoduanju.com.example.org/player/11', HONGGUO + r'/player/11\21',
+                    HONGGUO + '/player/11%2F21', HONGGUO + '/detail?series_id=%FF']:
+            with self.subTest(url=url):
+                self.assertIsNone(canonical_public_page(url))
+
+    def test_rank_discovery_only_returns_official_series_pages(self):
+        home = Publication('<a href="/rank/hot-real-drama/?from=nav"></a>'
+                           '<a href="https://other.example/rank/hot-comic-drama"></a>')
+        rank = f'{HONGGUO}/rank/hot-real-drama'
+        with patch('check_streams.publication', return_value=home) as fetch:
+            self.assertEqual(probe_url('https://www.hongguoduanju.com'),
+                             {'page': HONGGUO + '/', 'rank_pages': [rank]})
+            fetch.assert_called_once_with(HONGGUO + '/')
+        items = [{'position': 1, 'url': HONGGUO + '/detail/?series_id=11&from=rank'},
+                 {'position': 2, 'url': 'https://other.example/detail?series_id=12'}]
+        ranking = Publication('<script type="application/ld+json">' +
+                              json.dumps({'@type': 'ItemList', 'itemListElement': items}) + '</script>')
+        with patch('refresh_catalogs.publication', return_value=ranking):
+            self.assertEqual(published_rank(rank)['items'], [{'position': 1, 'url': f'{HONGGUO}/detail?series_id=11'}])
+
+    def test_listed_episode_without_media_is_distinct_from_missing_page(self):
+        alias = 'v1_secondEpisode'
+        page = f'{HONGGUO}/player/11/{alias}'
+        season = {'episode': [{'url': page, 'publicId': alias, 'episodeNumber': 2}]}
+        with (patch('check_streams.publication', return_value=Publication('')),
+              patch('check_streams.public_season', return_value=season)):
+            result = probe_url(page + '?from=detail')
+            self.assertEqual((result['public_episode_id'], result['episode_number']), (alias, 2))
+            self.assertFalse(result['public_media_listed'])
+            self.assertEqual(result['files'], [])
+        with (patch('check_streams.publication', return_value=Publication('', http_status=404)),
+              self.assertRaisesRegex(ValueError, 'HTTP 404')):
+            probe_url(page)
+
     def test_resolution_switch_keeps_distinct_sizes_with_the_same_cut(self):
         def media(label, duration, width, height):
             return label, duration, width, height, {'sha256': label, 'bytes': 100}, 'avc1'

@@ -10,9 +10,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from publisher_feed import download_feed, parse_feed
-from refresh_catalogs import (COMPATIBILITY_CODECS, DETAIL_PAGE, HONGGUO, PLAYER_PAGE, RANKS, ROOT, decode_end, episode_sources,
-                              fingerprint, has_full_file, listed_ms, media_snapshot, publication, public_encodings,
-                              public_season, published_series, published_video, video_track)
+from refresh_catalogs import (COMPATIBILITY_CODECS, DETAIL_PAGE, HONGGUO, PLAYER_PAGE, RANK_PAGE, RANKS, ROOT,
+                              canonical_public_page, decode_end, episode_sources, fingerprint, has_full_file,
+                              listed_ms, media_snapshot, publication, public_encodings, public_season, published_rank,
+                              published_series, published_video, video_track)
 from source_http import fetch_https
 
 
@@ -144,12 +145,22 @@ def complete_series(tracks, count):
 
 
 def probe_public(page):
-    match = PLAYER_PAGE.fullmatch(page)
+    page = canonical_public_page(page)
+    match = PLAYER_PAGE.fullmatch(page or '')
     if match is None:
         raise ValueError('Expected a public hongguoduanju.com player page')
-    video = published_video(publication(page), match[1], page)
+    series_id, key = match.groups()
+    document = publication(page)
+    if document.http_status != 200:
+        raise ValueError(f'Player page returned HTTP {document.http_status}: {page}')
+    video = published_video(document, series_id, page, include_metadata=True)
     if video is None:
-        raise ValueError('No verifiable video is listed for this public player page')
+        detail = public_season(f'{HONGGUO}/detail?series_id={series_id}')
+        entry = next((entry for entry in (detail or {}).get('episode', [])
+                      if entry['url'] == page or entry['publicId'] == key), None)
+        if entry is None:
+            raise ValueError(f'No verifiable episode is listed for {page}')
+        video = entry['publicId'], entry['episodeNumber'], {}
     item, number, metadata = video
     listed = listed_ms(metadata)
     files = []
@@ -160,12 +171,13 @@ def probe_public(page):
             files.append({'url': url, 'width': width, 'height': height, 'codec_tag': codec,
                           'measured_ms': actual, 'full': listed > 0 and abs(actual - listed) <= 1000,
                           **fingerprint(path)})
-    return {'series_id': match[1], 'public_episode_id': item, 'episode_number': number,
-            'listed_ms': listed, 'files': files}
+    return {'series_id': series_id, 'public_episode_id': item, 'episode_number': number, 'page': page,
+            'listed_ms': listed, 'public_media_listed': bool(files), 'files': files}
 
 
 def probe_season(detail):
-    match = DETAIL_PAGE.fullmatch(detail)
+    detail = canonical_public_page(detail)
+    match = DETAIL_PAGE.fullmatch(detail or '')
     if match is None:
         raise ValueError('Expected a public hongguoduanju.com detail page')
     season = public_season(detail)
@@ -175,18 +187,35 @@ def probe_season(detail):
 
     def inspect(entry):
         page, key, number = entry['url'], entry['publicId'], entry['episodeNumber']
-        resolved = published_video(publication(page), series_id, page, include_metadata=True)
+        document = publication(page)
+        resolved = published_video(document, series_id, page, include_metadata=True)
         if resolved and resolved[:2] != (key, number):
             raise ValueError(f'Public player disagrees with {detail} for episode {number}')
         video = resolved[2] if resolved else {}
-        return {'episode_number': number, 'public_episode_id': key, 'page': page, 'listed_ms': listed_ms(video),
-                'public_mp4s': public_encodings(video, key)}
+        return {'episode_number': number, 'public_episode_id': key, 'page': page, 'http_status': document.http_status,
+                'listed_ms': listed_ms(video), 'public_mp4s': public_encodings(video, key)}
 
     with ThreadPoolExecutor(max_workers=4) as pool:
         episodes = list(pool.map(inspect, season['episode']))
     return {'series_id': series_id, 'declared_episodes': season['numberOfEpisodes'],
             'listed_entries': season['listed_count'], 'numeric_episode_ids': season['numeric_ids'],
             'episodes': episodes}
+
+
+def probe_url(url):
+    page = canonical_public_page(url)
+    if page is None:
+        raise ValueError('Expected a public HTTPS URL for the Hongguo home, ranking, detail or player page')
+    if DETAIL_PAGE.fullmatch(page):
+        return probe_season(page)
+    if PLAYER_PAGE.fullmatch(page):
+        return probe_public(page)
+    if RANK_PAGE.fullmatch(page):
+        return published_rank(page)
+    document = publication(page)
+    if document.http_status != 200 or not document.rank_links:
+        raise ValueError(f'No verifiable ranking links on the Hongguo home page (HTTP {document.http_status})')
+    return {'page': page, 'rank_pages': sorted(document.rank_links)}
 
 
 def read_catalogs():
@@ -309,18 +338,22 @@ def main():
     mode.add_argument('--plan', action='store_true', help='Check catalog coverage and emit CI shards and feed digest')
     mode.add_argument('--probe-public', metavar='PLAYER_URL', help='Measure MP4s listed by one public player page')
     mode.add_argument('--probe-season', metavar='DETAIL_URL', help='Inspect public episode links and listed MP4s')
+    mode.add_argument('--probe-url', metavar='URL', help='Inspect a Hongguo home, ranking, detail or player page')
     parser.add_argument('--shard', help='Verify one shard from --plan')
     parser.add_argument('--feed-sha256', help='Require the feed snapshot selected by --plan')
     parser.add_argument('--report', type=Path, help='Write verified catalogs and any failure as JSON')
     args = parser.parse_args()
     if (args.shard or args.feed_sha256) and not args.require_episodes:
         parser.error('--shard and --feed-sha256 require --require-episodes')
+    probes = ((args.probe_url, probe_url), (args.probe_public, probe_public), (args.probe_season, probe_season))
+    diagnostic = next(((url, inspect) for url, inspect in probes if url is not None), None)
     report = {}
     summary = ['| Catalog | Files checked | Duration matched | Full 1080p | Complete series |',
                '| --- | ---: | ---: | ---: | ---: |']
     try:
-        if args.probe_public or args.probe_season:
-            report.update(probe_public(args.probe_public) if args.probe_public else probe_season(args.probe_season))
+        if diagnostic:
+            url, inspect = diagnostic
+            report.update(inspect(url))
             print(json.dumps(report, indent=2))
             return
         catalogs = read_catalogs()
@@ -346,7 +379,7 @@ def main():
     finally:
         if args.report:
             args.report.write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
-        if (not (args.probe_public or args.probe_season) and (not args.plan or 'error' in report)
+        if (diagnostic is None and (not args.plan or 'error' in report)
                 and (path := os.getenv('GITHUB_STEP_SUMMARY'))):
             with open(path, 'a', encoding='utf-8') as f:
                 f.write('\n'.join(summary) + '\n')

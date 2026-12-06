@@ -43,9 +43,11 @@ Run the command below with `curl`, FFmpeg and ffprobe installed. The verifier co
 python tool/ci/check_streams.py --require-episodes --report source-measurements.json
 ```
 
-Use `--probe-season` to inspect the season’s declared count, public episode order, player identifiers and MP4 URLs. Use `--probe-public` to read a listed file and measure its duration, dimensions and SHA-256.
+Use `--probe-url` with HTTPS URLs for the Hongguo home page, rankings, details or players. Detail reports include the declared season count, episode order and public identifiers. Player reports measure the listed files’ duration, dimensions and SHA-256. A reachable player with no listed media reports the verified episode number and an empty `files` array.
 
 ```sh
+python tool/ci/check_streams.py --probe-url https://hongguoduanju.com/
+python tool/ci/check_streams.py --probe-url https://hongguoduanju.com/rank/hot-real-drama
 python tool/ci/check_streams.py --probe-season 'https://hongguoduanju.com/detail?series_id=7706512650816982040'
 python tool/ci/check_streams.py --probe-public https://hongguoduanju.com/player/7706512650816982040
 ```

@@ -8,7 +8,7 @@ import re
 import subprocess
 import tempfile
 import time
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 from html.parser import HTMLParser
 from pathlib import Path
 from publisher_feed import RANKS, ROOT, catalog_inventory, check_inventory, load_feed
@@ -19,8 +19,33 @@ HONGGUO = 'https://hongguoduanju.com'
 PLAYER_KEY = r'(?:[0-9]+|v1_[A-Za-z0-9_-]{8,128})'
 DETAIL_PAGE = re.compile(rf'{re.escape(HONGGUO)}/detail\?series_id=([0-9]+)')
 PLAYER_PAGE = re.compile(rf'{re.escape(HONGGUO)}/player/([0-9]+)(?:/({PLAYER_KEY}))?')
+RANK_PAGE = re.compile(rf'{re.escape(HONGGUO)}/rank/[a-z0-9-]{{1,80}}')
 PUBLIC_MP4 = re.compile(rf'/video/public/({PLAYER_KEY})/[0-9]+p\.mp4')
 COMPATIBILITY_CODECS = {'bvc2': 'bvc2', 'hev1': 'hevc', 'hvc1': 'hevc', 'av01': 'av1', 'vp09': 'vp9'}
+
+
+def canonical_public_page(url):
+    if not isinstance(url, str):
+        return None
+    address = url.strip().partition('#')[0]
+    if not public_url(address):
+        return None
+    uri = urlsplit(address)
+    if uri.hostname not in ('hongguoduanju.com', 'www.hongguoduanju.com') or uri.port not in (None, 443):
+        return None
+    path = uri.path.removesuffix('/') or '/'
+    if path == '/detail':
+        try:
+            ids = parse_qs(uri.query, keep_blank_values=True, errors='strict').get('series_id', [])
+        except UnicodeDecodeError:
+            return None
+        if len(ids) == 1 and re.fullmatch(r'[0-9]+', ids[0]):
+            return f'{HONGGUO}/detail?series_id={ids[0]}'
+    else:
+        page = HONGGUO + path
+        if path == '/' or PLAYER_PAGE.fullmatch(page) or RANK_PAGE.fullmatch(page):
+            return page
+    return None
 
 
 def object_fields(value):
@@ -28,12 +53,14 @@ def object_fields(value):
 
 
 class Publication(HTMLParser):
-    def __init__(self, page):
+    def __init__(self, page, *, http_status=200):
         super().__init__(convert_charrefs=True)
+        self.http_status = http_status
         self.nodes = []
         self.public_video = {}
         self.series_detail = {}
         self.player_links = set()
+        self.rank_links = set()
         self.script_type = None
         self.feed(page)
         self.close()
@@ -44,10 +71,13 @@ class Publication(HTMLParser):
             self.script_type = values.get('type', '')
         elif tag == 'a':
             link = values.get('href') or ''
-            if link.startswith('/player/'):
+            if link.startswith(('/player/', '/rank/')):
                 link = HONGGUO + link
-            if link.startswith(HONGGUO + '/player/'):
-                self.player_links.add(link)
+            page = canonical_public_page(link)
+            if page and PLAYER_PAGE.fullmatch(page):
+                self.player_links.add(page)
+            elif page and RANK_PAGE.fullmatch(page):
+                self.rank_links.add(page)
 
     def handle_endtag(self, tag):
         if tag == 'script':
@@ -80,22 +110,18 @@ class Publication(HTMLParser):
                     self.public_video = route['publicVideoSeo']
 
 
-def get(url):
+def publication(url):
     for attempt in range(2):
         status, body = fetch_https(url, limit=2 << 20, timeout=20)
         if status in (404, 410) or 300 <= status < 400:
-            return ''
+            return Publication('', http_status=status)
         if status != 200:
             raise ValueError(f'{url} returned HTTP {status}')
         if body.strip():
-            return body.decode('utf-8')
+            return Publication(body.decode('utf-8'))
         if attempt == 0:
             time.sleep(0.4)
     raise ValueError(f'Empty publication at {url}')
-
-
-def publication(url):
-    return Publication(get(url))
 
 
 @contextmanager
@@ -161,6 +187,7 @@ def published_video(doc, series_id, page, *, include_metadata=False):
     episodes = [n for n in doc.nodes if n.get('@type') == 'TVEpisode' and isinstance(url := n.get('url'), str)
                 and url in pages and n.get('@id') == url + '#episode'
                 and type(n.get('episodeNumber')) is int and n['episodeNumber'] > 0
+                and (target[2] is not None or n['episodeNumber'] == 1)
                 and (object_fields(n.get('partOfSeason')).get('@id') == detail + '#season'
                      or object_fields(n.get('partOfSeries')).get('@id') == detail + '#series')]
     if len(episodes) != 1:
@@ -245,7 +272,8 @@ def has_full_file(episode):
 
 
 def public_season(detail):
-    match = DETAIL_PAGE.fullmatch(detail)
+    detail = canonical_public_page(detail)
+    match = DETAIL_PAGE.fullmatch(detail or '')
     if not match:
         return None
     series_id = match[1]
@@ -268,7 +296,8 @@ def public_season(detail):
     for entry in (listed if isinstance(listed, list) else [listed]):
         if not isinstance(entry, dict) or not isinstance(url := entry.get('url'), str):
             continue
-        player = PLAYER_PAGE.fullmatch(url)
+        page = canonical_public_page(url)
+        player = PLAYER_PAGE.fullmatch(page or '')
         if player is None or player[1] != series_id:
             continue
         number = entry.get('episodeNumber')
@@ -282,7 +311,7 @@ def public_season(detail):
             continue
         if keys.setdefault(number, key) != key:
             raise ValueError(f'Conflicting public episode identifiers for {detail}, episode {number}')
-        entries.setdefault(number, {'url': url, 'episodeNumber': number, 'publicId': key})
+        entries.setdefault(number, {'url': page, 'episodeNumber': number, 'publicId': key})
 
     numbers = {key: number for number, key in keys.items()}
     if len(numbers) != len(keys):
@@ -300,12 +329,32 @@ def public_season(detail):
             'listed_count': len(ids), 'numeric_ids': numeric_ids}
 
 
+def published_rank(url):
+    page = canonical_public_page(url)
+    if not RANK_PAGE.fullmatch(page or ''):
+        raise ValueError('Expected a public hongguoduanju.com ranking page')
+    document = publication(page)
+    if document.http_status != 200:
+        raise ValueError(f'Ranking page returned HTTP {document.http_status}: {page}')
+    listing = next((node for node in document.nodes if node.get('@type') == 'ItemList'
+                    and isinstance(node.get('itemListElement'), list)), {})
+    items = []
+    for item in listing.get('itemListElement', []):
+        detail = canonical_public_page(object_fields(item).get('url'))
+        if detail and DETAIL_PAGE.fullmatch(detail):
+            items.append({**item, 'url': detail})
+    if not items:
+        raise ValueError(f'No public series links are listed at {page}')
+    return {'page': page, 'name': listing.get('name'), 'items': items}
+
+
 def published_series(detail, feed=None):
     series = public_season(detail)
     if series is None:
         return None
     count = series['numberOfEpisodes']
     numeric_ids = series['numeric_ids']
+    detail = series['url']
     series_id = DETAIL_PAGE.fullmatch(detail)[1]
     deliveries = (feed or {}).get(series_id, {})
     if len(numeric_ids) == count:
@@ -386,12 +435,15 @@ def episode_sources(resolved, item_id, number, delivery, *, public_id=None):
 
 
 def hongguo_title(item, feed=None, *, series=None):
-    detail = item['url']
+    detail = canonical_public_page(item.get('url'))
+    match = DETAIL_PAGE.fullmatch(detail or '')
+    if match is None:
+        return None
     if series is None:
         series = published_series(detail, feed)
     if not series:
         return None
-    series_id = detail.rsplit('=', 1)[1]
+    series_id = match[1]
     episodes = []
     tags = []
     base = f'{HONGGUO}/player/{series_id}'
@@ -542,8 +594,7 @@ def main():
                 items = [{'url': f'{HONGGUO}/detail?series_id={d["id"]}', 'image': d.get('cover')}
                          for d in existing[category]]
             else:
-                rank = publication(f'{HONGGUO}/rank/{slug}')
-                items = next(n['itemListElement'] for n in rank.nodes if n.get('@type') == 'ItemList')
+                items = published_rank(f'{HONGGUO}/rank/{slug}')['items']
             titles, pending, primary = [], [], {}
             for drama in pool.map(lambda item: hongguo_title(item, feed, series=published.get(item['url'])), items):
                 if drama is None:

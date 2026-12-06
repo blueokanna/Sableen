@@ -43,9 +43,11 @@ Windows、Linux、macOS、iOS、Android 和 Web 的编译命令、系统依赖�
 python tool/ci/check_streams.py --require-episodes --report source-measurements.json
 ```
 
-`--probe-season` 核对官网详情页的标注集数、分集顺序、公开播放标识和播放器列出的 MP4 地址。`--probe-public` 实际读取单集公开文件，记录测得的时长、尺寸和 SHA-256。
+`--probe-url` 接受红果官网首页、榜单、详情页和播放器的 HTTPS 地址。详情页报告标注集数、集序及公开分集标识。播放器报告公开文件的实测时长、尺寸和 SHA-256。页面可访问但未列出公开媒体时，报告会保留已核对的集号，`files` 为空。
 
 ```sh
+python tool/ci/check_streams.py --probe-url https://hongguoduanju.com/
+python tool/ci/check_streams.py --probe-url https://hongguoduanju.com/rank/hot-real-drama
 python tool/ci/check_streams.py --probe-season 'https://hongguoduanju.com/detail?series_id=7706512650816982040'
 python tool/ci/check_streams.py --probe-public https://hongguoduanju.com/player/7706512650816982040
 ```
