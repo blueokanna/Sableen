@@ -132,7 +132,8 @@ def verify_catalogs(report, summary):
             records = [(d['id'], e) for d in dramas for e in d['episodes']]
             if not records:
                 raise ValueError(f'{category} has no media')
-            seasons = list(pool.map(published_series, [f'{HONGGUO}/detail?series_id={d["id"]}' for d in dramas]))
+            detail_pages = [f'{HONGGUO}/detail?series_id={d["id"]}' for d in dramas]
+            seasons = list(pool.map(lambda page: published_series(page, feed), detail_pages))
             listed_pages = {d['id']: {e['url'] for e in (season or {}).get('episode', [])}
                             for d, season in zip(dramas, seasons)}
             tracks = list(pool.map(lambda record: check(record, feed, listed_pages), records))

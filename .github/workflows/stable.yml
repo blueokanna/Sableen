@@ -180,13 +180,38 @@ jobs:
           flutter build ios --release --no-pub --no-codesign
           assets=$(find build/ios/iphoneos/Runner.app -name flutter_assets -type d -print -quit)
           python3 tool/ci/verify_assets.py "$assets"
+      - name: Boot the iOS simulator
+        id: simulator
+        if: matrix.platform == 'ios'
+        timeout-minutes: 8
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          id=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          ios_prefix = "com.apple.CoreSimulator.SimRuntime.iOS-"
+          devices = json.load(sys.stdin)["devices"]
+          runtimes = sorted(
+              (runtime for runtime in devices if runtime.startswith(ios_prefix)),
+              key=lambda runtime: tuple(int(part) for part in runtime.removeprefix(ios_prefix).split("-")),
+              reverse=True,
+          )
+          for runtime in runtimes:
+              phones = [d for d in devices[runtime] if d.get("isAvailable") and d["name"].startswith("iPhone")]
+              if phones:
+                  print(min(phones, key=lambda d: d["state"] != "Booted")["udid"])
+                  break
+          else:
+              sys.exit("No available iPhone simulator")
+          ')
+          xcrun simctl bootstatus "$id" -b
+          printf 'udid=%s\n' "$id" >> "$GITHUB_OUTPUT"
       - name: Test iOS simulator catalog and verified playback
         if: matrix.platform == 'ios'
-        run: |
-          id=$(xcrun simctl list devices available -j | python3 -c "import json,sys; print(next(d['udid'] for k, ds in reversed(sorted(json.load(sys.stdin)['devices'].items())) if 'iOS' in k for d in ds if d['name'].startswith('iPhone')))")
-          xcrun simctl boot "$id"
-          xcrun simctl bootstatus "$id" -b
-          flutter test --no-pub "--dart-define=SABLEEN_VERIFY_PLAYBACK=$SABLEEN_VERIFY_PLAYBACK" integration_test/playback_test.dart -d "$id"
+        timeout-minutes: 18
+        env:
+          SIMULATOR_UDID: ${{ steps.simulator.outputs.udid }}
+        run: flutter test --no-pub "--dart-define=SABLEEN_VERIFY_PLAYBACK=$SABLEEN_VERIFY_PLAYBACK" integration_test/playback_test.dart -d "$SIMULATOR_UDID"
 
   android:
     needs: [quality, sources]

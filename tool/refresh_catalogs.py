@@ -207,7 +207,7 @@ def has_full_file(episode):
             and re.fullmatch('[0-9a-f]{64}', episode.get('sha256') or '') is not None)
 
 
-def published_series(detail):
+def published_series(detail, feed=None):
     match = re.fullmatch(re.escape(HONGGUO) + r'/detail\?series_id=(\d+)', detail)
     if not match:
         return None
@@ -219,24 +219,44 @@ def published_series(detail):
         return None
     metadata = doc.series_detail
     ids = metadata.get('vid_list')
-    if isinstance(ids, list) and len(ids) != series['numberOfEpisodes']:
-        raise ValueError(f'{detail} declares {series["numberOfEpisodes"]} episodes but exposes '
-                         f'{len(ids)} episode IDs; full series identity cannot be verified')
-    if (metadata.get('series_id') != match[1] or not isinstance(ids, list) or not ids
-            or not all(isinstance(item, str) and re.fullmatch('[0-9]+', item) for item in ids)
-            or len(set(ids)) != len(ids)):
-        raise ValueError(f'Invalid published episode list for {detail}')
-    # Only follow player links the publisher actually includes on the detail page.
+    count = series['numberOfEpisodes']
+    if metadata.get('series_id') != match[1] or count < 1 or not isinstance(ids, list) or len(ids) > count:
+        raise ValueError(f'Invalid published episode metadata for {detail}')
+    numeric_ids = [(index, item) for index, item in enumerate(ids)
+                   if isinstance(item, str) and re.fullmatch('[0-9]+', item)]
+    if len({item for _, item in numeric_ids}) != len(numeric_ids):
+        raise ValueError(f'Duplicate episode ID in {detail}')
+    complete_listing = len(numeric_ids) == count
+    if not complete_listing:
+        deliveries = (feed or {}).get(match[1], {})
+        ordered = sorted(deliveries, key=lambda item: deliveries[item].number)
+        if (len(ordered) != count or any(deliveries[item].number != number
+                                         for number, item in enumerate(ordered, start=1))):
+            raise ValueError(f'{detail} declares {count} episodes but exposes {len(ids)} entries '
+                             f'and {len(numeric_ids)} catalog IDs; a complete publisher feed is required')
+        if any(ordered[index] != item for index, item in numeric_ids):
+            raise ValueError(f'Publisher feed disagrees with visible episode IDs for {detail}')
+        ids = ordered
     listed = series.get('episode') or []
-    entries = [e for e in (listed if isinstance(listed, list) else [listed])
-               if isinstance(e, dict) and isinstance(e.get('url'), str) and type(e.get('episodeNumber')) is int
-               and e.get('@id') == e['url'] + '#episode']
-    known = {entry['url'] for entry in entries}
     base = f'{HONGGUO}/player/{match[1]}'
+    player_page = re.compile(re.escape(base) + r'(?:/([0-9]+))?')
+    entries = []
+    for entry in (listed if isinstance(listed, list) else [listed]):
+        if not isinstance(entry, dict) or not isinstance(url := entry.get('url'), str):
+            continue
+        player = player_page.fullmatch(url)
+        if player is None or (not complete_listing and player[1] is None):
+            continue
+        number = entry.get('episodeNumber')
+        if (type(number) is not int or not 1 <= number <= count or entry.get('@id') != url + '#episode'
+                or (player[1] or ids[0]) != ids[number - 1]):
+            raise ValueError(f'Invalid published player link for {detail}: {url}')
+        entries.append(entry)
+    known = {entry['url'] for entry in entries}
     numbers = {item: i for i, item in enumerate(ids, start=1)}
     for link in sorted(doc.player_links - known):
-        player = re.fullmatch(re.escape(base) + r'(?:/([0-9]+))?', link)
-        if player and (number := numbers.get(player[1] or ids[0])):
+        player = player_page.fullmatch(link)
+        if player and (player[1] is not None or complete_listing) and (number := numbers.get(player[1] or ids[0])):
             entries.append({'url': link, '@id': link + '#episode', 'episodeNumber': number})
     return {**series, 'episode': entries, 'published_ids': ids}
 
@@ -304,7 +324,7 @@ def episode_sources(resolved, item_id, number, delivery):
 
 def hongguo_title(item, feed=None):
     detail = item['url']
-    series = published_series(detail)
+    series = published_series(detail, feed)
     if not series:
         return None
     series_id = detail.rsplit('=', 1)[1]

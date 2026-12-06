@@ -7,7 +7,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from publisher_feed import parse_feed
 from check_streams import check
-from refresh_catalogs import HONGGUO, Publication, episode_sources, hongguo_title
+from refresh_catalogs import HONGGUO, Publication, episode_sources, hongguo_title, published_series
 
 
 class PublisherFeedTests(unittest.TestCase):
@@ -37,6 +37,27 @@ class PublisherFeedTests(unittest.TestCase):
             episode_sources(('22', 2, {'duration': 'PT10S'}), '22', 2, delivery)
         with self.assertRaises(ValueError):
             episode_sources(None, '22', 1, delivery)
+
+    def test_incomplete_public_listing_requires_complete_consistent_feed(self):
+        detail = HONGGUO + '/detail?series_id=11'
+        node = {'@type': 'TVSeason', 'url': detail, 'numberOfEpisodes': 2}
+        first = dict(self.record, episodeId='21', episodeNumber=1)
+        for ids in [['opaque-public-id'], ['21']]:
+            metadata = {'loaderData': {'detail_page': {'seriesDetail': {'series_id': '11', 'vid_list': ids}}}}
+            doc = Publication(f'<script type="application/ld+json">{json.dumps(node)}</script>'
+                              f'<script>_ROUTER_DATA = {json.dumps(metadata)};</script>'
+                              '<a href="/player/11"></a><a href="/player/11/opaque-public-id"></a>')
+            with self.subTest(ids=ids), patch('refresh_catalogs.publication', return_value=doc):
+                with self.assertRaisesRegex(ValueError, 'a complete publisher feed is required'):
+                    published_series(detail, self.feed(self.record))
+                with self.assertRaisesRegex(ValueError, 'a complete publisher feed is required'):
+                    published_series(detail, self.feed(first, dict(self.record, episodeNumber=1)))
+                series = published_series(detail, self.feed(self.record, first))
+                self.assertEqual(series['published_ids'], ['21', '22'])
+                self.assertEqual(series['episode'], [])
+                if ids == ['21']:
+                    with self.assertRaisesRegex(ValueError, 'disagrees with visible episode IDs'):
+                        published_series(detail, self.feed(self.record, dict(first, episodeId='29')))
 
     def import_episode(self, duration=171000, digest=None):
         with (patch('refresh_catalogs.published_series', return_value=self.series),
