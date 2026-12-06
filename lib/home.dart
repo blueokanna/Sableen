@@ -63,7 +63,7 @@ class _HomeState extends State<Home> {
     }
     final episode = drama.startingIndex(
       selectedId: selected?.id,
-      last: library.latest(drama.id),
+      last: library.latestPlayable(drama),
     );
     if (episode == null) return;
     enteringTheater = true;

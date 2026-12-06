@@ -160,6 +160,55 @@ void main() {
     },
   );
 
+  test('Uses a verified mirror after routing and checksum failures', () async {
+    final root = await Directory.systemTemp.createTemp('sableen-source-test-');
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() async {
+      await server.close(force: true);
+      await root.delete(recursive: true);
+    });
+    final data = [1, 2, 3];
+    final requests = <(String, String?)>[];
+    server.listen((request) async {
+      final path = request.uri.path;
+      requests.add((path, request.headers.value(HttpHeaders.rangeHeader)));
+      request.response.add(path == '/corrupt' ? [4, 5, 6] : data);
+      await request.response.close();
+    });
+    final base = 'http://127.0.0.1:${server.port}';
+    final hash = sha256.convert(data).toString();
+    final episode = Episode(
+      id: 'e',
+      title: 'E',
+      bytes: data.length,
+      sha256: hash,
+      url: '$base/unroutable',
+      mirrors: ['$base/corrupt', '$base/verified'],
+    );
+    final queue = DownloadQueue(
+      directory: () async => root,
+      route: (url) async {
+        if (url.path == '/unroutable') {
+          throw const HttpException('Proxy unavailable');
+        }
+        return 'DIRECT';
+      },
+    );
+    final partial = await Directory('${root.path}/episodes/$hash.parts')
+        .create(recursive: true);
+    await File('${partial.path}/0-3.part').writeAsBytes([9]);
+    await queue.restore([
+      Drama(id: 'series', title: 'Series', tags: [], episodes: [episode]),
+    ]);
+    final job = queue.jobs[hash]!;
+    expect(job.state, DownloadState.paused);
+    queue.setPaused(false);
+    await until(() => !job.busy);
+    expect(requests, [('/corrupt', null), ('/verified', null)]);
+    expect(job.state, DownloadState.saved, reason: job.error);
+    expect(await File((await queue.localPath(episode))!).readAsBytes(), data);
+  });
+
   test('Uses the published mirror after a missing file and handles whole-file HTTP 200', () async {
     final root = await Directory.systemTemp.createTemp('sableen-mirror-test-');
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);

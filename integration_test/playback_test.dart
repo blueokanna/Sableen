@@ -12,6 +12,7 @@ import 'package:sableen/library.dart';
 import 'package:sableen/offline.dart';
 import 'package:sableen/playback.dart';
 import 'package:sableen/preferences.dart';
+import 'package:sableen/src/rust/api/library.dart' show Progress;
 import 'package:sableen/src/rust/frb_generated.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -75,6 +76,7 @@ void main() {
     'A title without full episodes shows the published list without opening a video',
     (tester) async {
       final disk = _TestPreferences();
+      addTearDown(() => disk.clear(allowList: disk.keys));
       final library = Library(disk);
       await library.restore();
       final unavailable = library.dramas
@@ -114,6 +116,22 @@ void main() {
       expect(find.byType(Theater), findsNothing);
       expect(find.byType(Video), findsNothing);
       expect(library.history, isEmpty);
+
+      final entry = Progress(
+        drama: unavailable.id,
+        episode: unavailable.publishedIds!.first,
+        positionMs: 4000,
+        durationMs: 10000,
+        watchedMs: 4000,
+        updated: 1_700_000_000,
+        completed: false,
+      );
+      library.record(entry);
+      await library.pendingWrites;
+      final restored = Library(disk);
+      await restored.restore();
+      expect(restored.latest(unavailable.id), entry);
+      expect(restored.latestPlayable(unavailable), isNull);
     },
   );
   testWidgets('Hongguo video, center tap, visibility, seek and resume', (

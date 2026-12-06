@@ -97,6 +97,7 @@ pub fn valid_address(address: &str) -> bool {
         return false;
     };
     url.userinfo.is_none()
+        && url.port != 0
         && (url.host.parse::<std::net::IpAddr>().is_ok()
             || (url.host.split('.').all(|label| {
                 !label.is_empty()
@@ -180,6 +181,7 @@ pub fn parse_catalog(bytes: Vec<u8>) -> Result<Vec<Drama>, String> {
                 || !episodes.insert(&ep.id)
                 || published.as_ref().is_some_and(|ids| !ids.contains(&ep.id))
                 || !valid_text(&ep.title, 384)
+                || ep.duration_ms == Some(0)
                 || !valid_address(&ep.url)
                 || ep.mirrors.as_ref().is_some_and(|urls| {
                     urls.len() > 3
@@ -200,7 +202,9 @@ pub fn parse_catalog(bytes: Vec<u8>) -> Result<Vec<Drama>, String> {
                         || (page != &series_page && page != &format!("{series_page}/{}", ep.id))
                 })
                 || breaks.len() > 64
-                || breaks.iter().any(|b| b.start_ms >= b.end_ms)
+                || breaks.iter().any(|b| {
+                    b.start_ms >= b.end_ms || ep.duration_ms.is_some_and(|end| b.end_ms > end)
+                })
                 || breaks
                     .windows(2)
                     .any(|pair| pair[0].end_ms >= pair[1].start_ms)

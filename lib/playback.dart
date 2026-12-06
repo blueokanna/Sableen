@@ -252,12 +252,12 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
     dragging = null;
     index = next;
     episode = file ?? widget.drama.episodes[index];
-    final prior = widget.library.latest(widget.drama.id, episode.id);
+    final stored = widget.library.latest(widget.drama.id, episode.id);
+    final prior = stored != null && !episode.replacesShorterCut(stored)
+        ? stored
+        : null;
     previous =
-        resumeMs ??
-        (prior == null || prior.completed || episode.replacesShorterCut(prior)
-            ? 0
-            : prior.positionMs);
+        resumeMs ?? (prior == null || prior.completed ? 0 : prior.positionMs);
     previous = _contentPosition(previous);
     pendingWebStart = kIsWeb && previous > 0 ? previous : null;
     skippedBreak = null;

@@ -34,8 +34,6 @@ class MainActivity : FlutterActivity() {
                         return@setMethodCallHandler
                     }
                     if (call.arguments == "landscape") {
-                        // Some devices rewrite the system rotation lock after a forced orientation.
-                        // The player can rotate its own surface while the display is locked.
                         if (Settings.System.getInt(contentResolver,
                                 Settings.System.ACCELEROMETER_ROTATION, 0) != 0) {
                             requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE

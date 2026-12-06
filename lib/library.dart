@@ -66,17 +66,18 @@ class Library extends ChangeNotifier {
     await _writes;
     try {
       final encoded = await disk.getString(_historyKey);
-      if (encoded != null) {
-        if (encoded.length > 2 << 20) throw const FormatException();
-        final stored = await unpackHistory(bytes: base64Decode(encoded));
-        history = stored
-            .where(
-              (p) =>
-                  titles[p.drama]?.episodes.any((e) => e.id == p.episode) ==
-                  true,
-            )
-            .toList();
+      if (encoded != null && encoded.length > 2 << 20) {
+        throw const FormatException();
       }
+      final stored = encoded == null
+          ? const <Progress>[]
+          : await unpackHistory(bytes: base64Decode(encoded));
+      history = stored
+          .where(
+            (p) => titles[p.drama]?.publishedIds?.contains(p.episode) == true,
+          )
+          .toList();
+      historyDamaged = false;
     } catch (_) {
       historyDamaged = true;
     }
@@ -84,6 +85,13 @@ class Library extends ChangeNotifier {
 
   Progress? latest(String id, [String? episode]) => history
       .where((p) => p.drama == id && (episode == null || episode == p.episode))
+      .firstOrNull;
+
+  Progress? latestPlayable(Drama drama) => history
+      .where(
+        (p) =>
+            p.drama == drama.id && drama.episodes.any((e) => e.id == p.episode),
+      )
       .firstOrNull;
 
   Future<List<Drama>> ranked() async {

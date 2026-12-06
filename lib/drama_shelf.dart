@@ -62,10 +62,9 @@ class DramaShelf extends StatelessWidget {
           itemBuilder: (context, index) {
             final drama = titles[index];
             final origin = library.publishers[drama.id]!;
-            final last = library.latest(drama.id);
-            final progress = history ? last : null;
+            final progress = history ? library.latest(drama.id) : null;
             final start = drama.startingIndex(
-              last: last,
+              last: history ? progress : library.latestPlayable(drama),
               selectedId: progress?.episode,
             );
             final ep = start == null ? null : drama.episodes[start];

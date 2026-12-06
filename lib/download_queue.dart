@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
@@ -22,7 +23,6 @@ class EpisodeDownload {
   int received = 0;
   HttpClient? client;
   Directory? parts;
-  bool single = false;
   int generation = 0;
   bool busy = false;
   bool removing = false;
@@ -48,7 +48,7 @@ class DownloadQueue extends ChangeNotifier {
   final jobs = <String, EpisodeDownload>{};
   final _waiting = <EpisodeDownload>[];
   final _verified = <String, (DateTime, DateTime, Future<bool>)>{};
-  int _fetching = 0;
+  int _running = 0;
   bool paused = false;
   Future<void> _verification = Future.value();
   Timer? _update;
@@ -229,13 +229,13 @@ class DownloadQueue extends ChangeNotifier {
   }
 
   void _pump() {
-    while (!paused && _fetching < 2 && _waiting.isNotEmpty) {
-      final job = _waiting.first;
-      if (job.busy) return;
-      _waiting.removeAt(0);
+    while (!paused && _running < 2 && _waiting.isNotEmpty) {
+      final next = _waiting.indexWhere((job) => !job.busy);
+      if (next < 0) return;
+      final job = _waiting.removeAt(next);
       job.busy = true;
       job.state = DownloadState.fetching;
-      _fetching++;
+      _running++;
       unawaited(_run(job, job.generation));
     }
   }
@@ -264,7 +264,6 @@ class DownloadQueue extends ChangeNotifier {
   }
 
   Future<void> _run(EpisodeDownload job, int generation) async {
-    var transferSlot = true;
     RandomAccessFile? lock;
     final episode = job.episode;
     try {
@@ -272,41 +271,15 @@ class DownloadQueue extends ChangeNotifier {
       lock = await _lock(target);
       _active(job, generation);
       if (await localPath(episode) == null) {
-        job.parts = await Directory(
+        final parts = job.parts = await Directory(
           '${target.parent.path}/${episode.sha256}.parts',
         ).create();
-        job.single = await File('${job.parts!.path}/0-${episode.bytes}.part')
-            .exists();
-        final files = await _transfer(job, generation);
-        _active(job, generation);
-        transferSlot = false;
-        _fetching--;
-        job.state = DownloadState.verifying;
-        _changed();
-        final previous = _verification;
-        final release = Completer<void>();
-        _verification = release.future;
-        _pump();
-        try {
-          await previous;
-          _active(job, generation);
-          final work = job.parts!;
-          final hash = episode.sha256!;
-          final checked = await compute(_assemble, (work, files, hash));
-          _active(job, generation);
-          await checked.rename(target.path);
-        } finally {
-          release.complete();
-        }
+        await _download(job, generation, target, parts);
       }
       job.state = DownloadState.saved;
       _waiting.remove(job);
       job.received = episode.bytes!;
     } catch (e) {
-      if (e is FormatException && lock != null && job.parts != null) {
-        await _cleanup(job.parts!);
-        job.parts = null;
-      }
       if (job.generation == generation) {
         job.state = DownloadState.failed;
         job.error = e is FileSystemException
@@ -314,60 +287,126 @@ class DownloadQueue extends ChangeNotifier {
             : '$e';
       }
     } finally {
-      job.client?.close(force: true);
-      job.client = null;
-      if (transferSlot) _fetching--;
-      if (lock != null && job.state == DownloadState.saved) {
-        final work = job.parts;
-        job.parts = null;
-        if (work != null) await _cleanup(work);
+      try {
+        if (lock != null && job.state == DownloadState.saved) {
+          final work = job.parts;
+          job.parts = null;
+          if (work != null) await _cleanup(work);
+        }
+        await lock?.close();
+      } on FileSystemException catch (error) {
+        debugPrint(
+          'Download cleanup: ${error.osError?.message ?? error.message}',
+        );
+      } finally {
+        _running--;
+        job.busy = false;
+        _pump();
+        _changed();
       }
-      await lock?.close();
-      job.busy = false;
-      _pump();
-      _changed();
     }
   }
 
-  Future<List<File>> _transfer(EpisodeDownload job, int generation) async {
-    if (job.episode.url.startsWith('asset:///assets/renditions/')) {
-      final asset = File(Media.normalizeURI(job.episode.url));
+  Future<void> _download(
+    EpisodeDownload job,
+    int generation,
+    File target,
+    Directory parts,
+  ) async {
+    final episode = job.episode;
+    final urls = [episode.url, ...?episode.mirrors];
+    for (final (i, url) in urls.indexed) {
+      _active(job, generation);
+      final work = i == 0
+          ? parts
+          : await Directory(
+              '${parts.path}/mirror-${sha256.convert(utf8.encode(url))}',
+            ).create();
+      _active(job, generation);
+      job.state = DownloadState.fetching;
+      job.received = 0;
+      _changed();
+      try {
+        final files = await _transfer(job, generation, work, url);
+        _active(job, generation);
+        job.state = DownloadState.verifying;
+        _changed();
+        final previous = _verification;
+        final release = Completer<void>();
+        _verification = release.future;
+        try {
+          await previous;
+          _active(job, generation);
+          final checked = await compute(_assemble, (
+            work,
+            files,
+            episode.sha256!,
+            episode.bytes!,
+          ));
+          _active(job, generation);
+          await checked.rename(target.path);
+        } finally {
+          release.complete();
+        }
+        return;
+      } catch (e) {
+        if (e is FormatException) {
+          if (i == 0 && urls.length > 1) {
+            await for (final entry in work.list(followLinks: false)) {
+              if (entry is File) await entry.delete();
+            }
+          } else {
+            await _cleanup(work);
+          }
+        }
+        _active(job, generation);
+        if (i + 1 == urls.length ||
+            !(_transient(e) ||
+                e is TlsException ||
+                e is _BadResponse ||
+                e is FormatException)) {
+          rethrow;
+        }
+      }
+    }
+  }
+
+  Future<List<File>> _transfer(
+    EpisodeDownload job,
+    int generation,
+    Directory work,
+    String source,
+  ) async {
+    if (source.startsWith('asset:///assets/renditions/')) {
+      final asset = File(Media.normalizeURI(source));
       if (await asset.length() != job.episode.bytes) {
         throw const FormatException('Asset size');
       }
-      return [await asset.copy('${job.parts!.path}/rendition.mp4')];
+      return [await asset.copy('${work.path}/rendition.mp4')];
     }
-    final urls = [job.episode.url, ...?job.episode.mirrors];
-    for (var i = 0; i < urls.length; i++) {
-      _active(job, generation);
-      final url = Uri.parse(urls[i]);
-      final proxy = await route(url).timeout(const Duration(seconds: 12));
-      _active(job, generation);
-      final client = HttpClient()
-        ..connectionTimeout = const Duration(seconds: 12)
-        ..autoUncompress = false
-        ..findProxy = (_) => proxy;
-      job.client = client;
+    final url = Uri.parse(source);
+    final proxy = await route(url).timeout(const Duration(seconds: 12));
+    _active(job, generation);
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 12)
+      ..autoUncompress = false
+      ..findProxy = (_) => proxy;
+    job.client = client;
+    try {
+      final size = job.episode.bytes!;
+      final split =
+          size >= 1024 * 1024 &&
+          !await File('${work.path}/0-$size.part').exists();
       try {
-        try {
-          return await _fetch(job, generation, client, url);
-        } on _RangeIgnored {
-          _active(job, generation);
-          job.single = true;
-          return await _fetch(job, generation, client, url);
-        }
-      } catch (e) {
-        if (i + 1 == urls.length ||
-            !(_transient(e) ||
-                e is _BadResponse && [404, 410].contains(e.status))) {
-          rethrow;
-        }
-      } finally {
-        client.close(force: true);
-        job.client = null;
+        return await _fetch(job, generation, client, url, work, split);
+      } on _RangeIgnored {
+        _active(job, generation);
+        return await _fetch(job, generation, client, url, work, false);
       }
+    } finally {
+      client.close(force: true);
+      job.client = null;
     }
-    throw StateError('Missing episode URL');
   }
 
   static bool _transient(Object error) =>
@@ -381,14 +420,15 @@ class DownloadQueue extends ChangeNotifier {
     int generation,
     HttpClient client,
     Uri url,
+    Directory work,
+    bool split,
   ) async {
     final size = job.episode.bytes!;
-    final split = !job.single && size >= 1024 * 1024;
     final ranges = split ? [(0, size ~/ 2), (size ~/ 2, size)] : [(0, size)];
     job.received = 0;
     return Future.wait([
       for (final (start, end) in ranges)
-        _part(job, generation, client, url, start, end, split),
+        _part(job, generation, client, url, work, start, end, split),
     ], eagerError: false);
   }
 
@@ -397,11 +437,12 @@ class DownloadQueue extends ChangeNotifier {
     int generation,
     HttpClient client,
     Uri url,
+    Directory work,
     int start,
     int end,
     bool split,
   ) async {
-    final file = File('${job.parts!.path}/$start-$end.part');
+    final file = File('${work.path}/$start-$end.part');
     var count = await file.exists() ? await file.length() : 0;
     final length = end - start;
     if (count > length) throw const FormatException('Invalid partial length');
@@ -424,10 +465,8 @@ class DownloadQueue extends ChangeNotifier {
         }
         final response = unread = await request.close().timeout(timeout);
         if (response.statusCode == 200 && split) throw _RangeIgnored();
-        if (response.statusCode == 200 && count > 0) {
-          job.received -= count;
-          count = 0;
-        } else if (response.statusCode == 206 && range) {
+        final restart = response.statusCode == 200 && count > 0;
+        if (response.statusCode == 206 && range) {
           final expected =
               'bytes ${start + count}-${end - 1}/${job.episode.bytes}';
           if (response.headers.value(HttpHeaders.contentRangeHeader) !=
@@ -438,13 +477,18 @@ class DownloadQueue extends ChangeNotifier {
           throw _BadResponse(response.statusCode);
         }
         if (response.contentLength >= 0 &&
-            response.contentLength != length - count) {
+            response.contentLength != length - (restart ? 0 : count)) {
           throw const HttpException('Incomplete response');
         }
+        _active(job, generation);
         final output = await file.open(
-          mode: count == 0 ? FileMode.write : FileMode.append,
+          mode: restart || count == 0 ? FileMode.write : FileMode.append,
         );
         try {
+          if (restart) {
+            job.received -= count;
+            count = 0;
+          }
           unread = null;
           await for (final chunk in response.timeout(timeout)) {
             _active(job, generation);
@@ -472,8 +516,10 @@ class DownloadQueue extends ChangeNotifier {
     return file;
   }
 
-  static Future<File> _assemble((Directory, List<File>, String) input) async {
-    final (work, files, hash) = input;
+  static Future<File> _assemble(
+    (Directory, List<File>, String, int) input,
+  ) async {
+    final (work, files, hash, bytes) = input;
     final output = files.length == 1
         ? files.single
         : File('${work.path}/verified.mp4');
@@ -494,6 +540,9 @@ class DownloadQueue extends ChangeNotifier {
     final stream = files.length == 1 ? output.openRead() : assemble();
     if ((await sha256.bind(stream).first).toString() != hash) {
       throw const FormatException('SHA-256');
+    }
+    if (await output.length() != bytes) {
+      throw const FormatException('Media size');
     }
     return output;
   }

@@ -25,7 +25,7 @@ The open-source backend in ShortDrama Player lists whole seasons and plays episo
 | Destination | What you can do |
 | --- | --- |
 | **剧场 · Theater** | Browse both charts in alternating rank order, search by title or genre, or switch to recommendations and individual charts. |
-| **历史纪录 · History** | Resume a series or clear local history. Sableen retains up to 512 records keyed by series and episode ID. |
+| **历史纪录 · History** | Resume the last playable episode or clear local history. Sableen retains up to 512 records keyed by series and episode ID, including published episodes whose full video is temporarily unavailable. |
 | **下载 · Downloads** | Follow transfers, pause, resume or retry, and select a saved episode to play it. |
 | **设置 · Settings** | Select Simplified or Traditional Chinese, one or two columns, Dynamic Color, Monet or AMOLED. Navigation materials include solid, blur, Liquid Glass and Aero Glass. |
 
@@ -52,7 +52,7 @@ Recommendations use time spent watching each genre, with a 21-day half-life. See
 ## Saving an episode
 
 1. Open **离线下载** in the player and choose the current episode. Multi-episode titles also offer a batch action.
-2. Use **下载** to track or pause transfers. Native downloads follow the system proxy, with up to two episodes and two ranges per episode in flight. After restarting, resume retained ranges from Downloads.
+2. Use **下载** to track or pause transfers. Native downloads follow the system proxy and process up to two episodes at a time, with up to two range requests per episode. If a source cannot connect, returns an error, or fails verification, the queue tries the configured mirrors. Resume partial files for each source from Downloads after restarting.
 3. An episode becomes available offline after byte-count and SHA-256 verification. Reopening it prefers the saved copy. The Web app uses the browser’s Cache Storage. Clearing site data removes those copies.
 
 Serve the complete Web distribution over HTTPS or localhost, including `media/` and `sableen-offline.js`. Serve MP4 files with HTTP byte-range support for seeking and resuming. On the first download the browser also verifies and caches the startup files, fonts and catalogs. Once an episode shows **已保存** (saved), you can close the tab, disconnect and reopen the same address in the same browser to play it from **下载** (Downloads).
