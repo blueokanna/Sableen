@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -119,17 +120,12 @@ def complete_series(tracks, count):
     return sorted(track['episode_number'] for track in tracks) == list(range(1, count + 1))
 
 
-def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument('--require-episodes', action='store_true')
-    parser.add_argument('--report', type=Path, help='Write the measured tracks and episode identities as JSON')
-    args = parser.parse_args()
+def verify_catalogs(report, summary):
     feed = load_feed(os.environ.get('SABLEEN_PUBLISHER_FEED'))
-    if {p.stem for p in ROOT.glob('*.json')} != set(RANKS):
-        raise ValueError('Unexpected bundled catalogs')
+    catalogs = {p.stem for p in ROOT.glob('*.json')}
+    if catalogs != set(RANKS):
+        raise ValueError(f'Expected catalog files {sorted(RANKS)}, found {sorted(catalogs)} in {ROOT}')
     missing = []
-    report = {}
-    summary = ['| Catalog | Files checked | Duration matched | Full 1080p | Complete series |', '| --- | ---: | ---: | ---: | ---: |']
     with ThreadPoolExecutor(max_workers=4) as pool:
         for category in RANKS:
             dramas = json.loads((ROOT / f'{category}.json').read_bytes())['dramas']
@@ -171,13 +167,31 @@ def main():
                 first = next(t for t in tracks if not t['full_hd'])
                 print(f"Episode {first['episode_id']}: decoded {first['width']}x{first['height']}, "
                       f"{first['measured_ms']} ms of {first['listed_ms']} ms listed", flush=True)
-    if args.report:
-        args.report.write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
-    if path := os.getenv('GITHUB_STEP_SUMMARY'):
-        with open(path, 'a', encoding='utf-8') as f:
-            f.write('\n'.join(summary) + '\n')
-    if args.require_episodes and missing:
-        raise SystemExit('Full-length 1080p or published resolution coverage incomplete for: ' + ', '.join(missing))
+    return missing
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--require-episodes', action='store_true')
+    parser.add_argument('--report', type=Path, help='Write verified catalogs and any failure as JSON')
+    args = parser.parse_args()
+    report = {}
+    summary = ['| Catalog | Files checked | Duration matched | Full 1080p | Complete series |',
+               '| --- | ---: | ---: | ---: | ---: |']
+    try:
+        missing = verify_catalogs(report, summary)
+        if args.require_episodes and missing:
+            raise ValueError('Full-length 1080p or published resolution coverage incomplete for: ' + ', '.join(missing))
+    except (ValueError, OSError, subprocess.SubprocessError) as error:
+        report['error'] = str(error)
+        summary.extend(['', f'Source verification failed: {error}'])
+        raise SystemExit(str(error)) from error
+    finally:
+        if args.report:
+            args.report.write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
+        if path := os.getenv('GITHUB_STEP_SUMMARY'):
+            with open(path, 'a', encoding='utf-8') as f:
+                f.write('\n'.join(summary) + '\n')
 
 
 if __name__ == '__main__':

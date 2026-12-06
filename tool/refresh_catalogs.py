@@ -219,8 +219,10 @@ def published_series(detail):
         return None
     metadata = doc.series_detail
     ids = metadata.get('vid_list')
-    if (metadata.get('series_id') != match[1] or not isinstance(ids, list)
-            or len(ids) != series.get('numberOfEpisodes') or not ids
+    if isinstance(ids, list) and len(ids) != series['numberOfEpisodes']:
+        raise ValueError(f'{detail} declares {series["numberOfEpisodes"]} episodes but exposes '
+                         f'{len(ids)} episode IDs; full series identity cannot be verified')
+    if (metadata.get('series_id') != match[1] or not isinstance(ids, list) or not ids
             or not all(isinstance(item, str) and re.fullmatch('[0-9]+', item) for item in ids)
             or len(set(ids)) != len(ids)):
         raise ValueError(f'Invalid published episode list for {detail}')
