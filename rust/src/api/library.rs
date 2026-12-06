@@ -1,6 +1,7 @@
 use courierust::courierust_http::uri::Url;
 use nextjson::NsonDeserialize;
 use std::collections::{HashMap, HashSet};
+use std::net::{IpAddr, Ipv4Addr};
 use tzcraft::Duration;
 
 const MAX_HISTORY_BYTES: usize = 1 << 20;
@@ -76,29 +77,62 @@ fn valid_text(s: &str, max: usize) -> bool {
 }
 
 pub fn valid_address(address: &str) -> bool {
+    let Some(rest) = address.strip_prefix("https://") else {
+        return false;
+    };
     if address.len() > 4096
-        || !address.starts_with("https://")
-        || !address.is_ascii()
         || address
             .bytes()
-            .any(|b| b <= 32 || matches!(b, 127 | b'\\' | b'#'))
+            .any(|b| b <= 32 || b >= 127 || matches!(b, b'\\' | b'#'))
     {
         return false;
     }
-    let Ok(url) = Url::parse(address) else {
+    let authority = rest.split(['/', '?']).next().unwrap_or_default();
+    if authority.contains('@') {
+        return false;
+    }
+    let end = "https://".len() + authority.len();
+    let Ok(url) = Url::parse(&address[..end]) else {
         return false;
     };
-    url.userinfo.is_none()
-        && url.port != 0
-        && (url.host.parse::<std::net::IpAddr>().is_ok()
-            || (url.host.split('.').all(|label| {
-                !label.is_empty()
-                    && !label.starts_with('-')
-                    && !label.ends_with('-')
-                    && label
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-            }) && recurse_x::Name::from_ascii(&url.host).is_ok()))
+    match (authority.starts_with('['), url.host.parse::<IpAddr>()) {
+        (false, Ok(IpAddr::V4(ip))) => public_ipv4(ip),
+        (true, Ok(IpAddr::V6(ip))) => ip
+            .to_ipv4_mapped()
+            .map_or_else(|| ip.segments()[0] & 0xe000 == 0x2000, public_ipv4),
+        (false, Err(_)) => public_dns_name(&url.host),
+        _ => false,
+    }
+}
+
+fn public_ipv4(ip: Ipv4Addr) -> bool {
+    let [first, second, ..] = ip.octets();
+    first != 0
+        && first < 224
+        && !(first == 100 && (64..=127).contains(&second))
+        && !ip.is_loopback()
+        && !ip.is_private()
+        && !ip.is_link_local()
+}
+
+fn public_dns_name(host: &str) -> bool {
+    let Some((_, suffix)) = host.rsplit_once('.') else {
+        return false;
+    };
+    host.len() <= 253
+        && !matches!(suffix, "local" | "localhost" | "internal")
+        && suffix
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphabetic)
+        && host.split('.').all(|label| {
+            (1..=63).contains(&label.len())
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
 }
 
 fn valid_digest(hash: &str, size: u32) -> bool {
@@ -143,8 +177,11 @@ pub fn parse_catalog(bytes: Vec<u8>) -> Result<Vec<Drama>, String> {
             || !valid_text(&drama.title, 384)
             || drama.tags.is_empty()
             || drama.tags.len() > 12
-            || drama.tags.iter().any(|s| !valid_text(s, 72))
-            || drama.tags.iter().collect::<HashSet<_>>().len() != drama.tags.len()
+            || drama
+                .tags
+                .iter()
+                .enumerate()
+                .any(|(index, tag)| !valid_text(tag, 72) || drama.tags[..index].contains(tag))
             || drama.cover.as_ref().is_some_and(|s| !valid_address(s))
             || drama.episodes.is_empty()
             || drama.episodes.len() > 2000
@@ -154,7 +191,7 @@ pub fn parse_catalog(bytes: Vec<u8>) -> Result<Vec<Drama>, String> {
         {
             return Err("drama".into());
         }
-        let mut episodes = HashSet::new();
+        let mut episodes = HashSet::with_capacity(drama.episodes.len());
         let published = drama
             .published_ids
             .as_ref()
@@ -176,8 +213,9 @@ pub fn parse_catalog(bytes: Vec<u8>) -> Result<Vec<Drama>, String> {
                 || !valid_address(&ep.url)
                 || ep.mirrors.as_ref().is_some_and(|urls| {
                     urls.len() > 3
-                        || urls.iter().any(|url| !valid_address(url) || url == &ep.url)
-                        || urls.iter().collect::<HashSet<_>>().len() != urls.len()
+                        || urls.iter().enumerate().any(|(index, url)| {
+                            url == &ep.url || urls[..index].contains(url) || !valid_address(url)
+                        })
                 })
                 || match (&ep.sha256, ep.bytes) {
                     (Some(hash), Some(size)) => !valid_digest(hash, size),
@@ -190,7 +228,11 @@ pub fn parse_catalog(bytes: Vec<u8>) -> Result<Vec<Drama>, String> {
                     .is_some_and(|files| !valid_encodings(ep, files))
                 || ep.page.as_ref().is_some_and(|page| {
                     !valid_address(page)
-                        || (page != &series_page && page != &format!("{series_page}/{}", ep.id))
+                        || (page != &series_page
+                            && page
+                                .strip_prefix(&series_page)
+                                .and_then(|s| s.strip_prefix('/'))
+                                != Some(ep.id.as_str()))
                 })
             {
                 return Err("episode".into());
@@ -248,13 +290,11 @@ pub fn recommendations(
     now: u32,
 ) -> Vec<String> {
     let mut evidence: HashMap<&str, f64> = HashMap::new();
-    let mut seen = HashSet::new();
     let half_life = Duration::days(21).as_seconds_f64();
     for p in &entries {
         if p.watched_ms == 0 || p.duration_ms == 0 {
             continue;
         }
-        seen.insert(p.drama.as_str());
         let fraction = f64::from(p.watched_ms.min(p.duration_ms))
             / (f64::from(p.duration_ms) + WATCH_PRIOR_MS);
         let age = f64::from(now.saturating_sub(p.updated));
@@ -271,7 +311,7 @@ pub fn recommendations(
     let mut scores: Vec<_> = candidates
         .iter()
         .enumerate()
-        .filter(|(_, c)| !seen.contains(c.id.as_str()))
+        .filter(|(_, c)| !evidence.contains_key(c.id.as_str()))
         .map(|(index, c)| {
             let score = c
                 .tags

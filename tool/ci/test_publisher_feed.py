@@ -28,7 +28,9 @@ class PublisherFeedTests(unittest.TestCase):
         delivery = self.feed(dict(self.record, files=[{'url': versioned, 'sha256': self.digest}]))
         self.assertIn(versioned, delivery['11']['22'].hashes)
         for url in ['http://media.example.org/2.mp4', 'https://user@media.example.org/2.mp4',
-                    'https://media.example.org:0/2.mp4', 'https://media.example.org:invalid/2.mp4']:
+                    'https://media.example.org:0/2.mp4', 'https://media.example.org:invalid/2.mp4',
+                    'https://127.1/2.mp4', 'https://[::ffff:127.0.0.1]/2.mp4',
+                    'https://metadata.internal/2.mp4', 'https://169.254.169.254/2.mp4']:
             with self.subTest(url=url), self.assertRaises(ValueError):
                 self.feed(dict(self.record, files=[{'url': url, 'sha256': self.digest}]))
 

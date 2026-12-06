@@ -75,9 +75,18 @@ fn catalog_rejects_ambiguous_ids_and_non_https() {
         "https://invalid_host/v",
         "https://example.org:0/v",
         "https://good.org\\@bad.org/v",
+        "https://127.0.0.1/v",
+        "https://0x7f000001/v",
+        "https://127.1/v",
+        "https://[::ffff:127.0.0.1]/v",
+        "https://metadata.internal/v",
+        "https://[cdn.example.org]/v",
     ] {
         assert!(!valid_address(url));
     }
+    assert!(valid_address(
+        "https://CDN.example.org:8443/v.mp4?edition=2"
+    ));
 }
 
 #[test]

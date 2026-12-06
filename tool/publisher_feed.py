@@ -5,8 +5,8 @@ import json
 import os
 from pathlib import Path
 import re
-import subprocess
-from urllib.parse import urlsplit
+
+from source_http import fetch_https, public_url
 
 
 ROOT = Path(__file__).resolve().parents[1] / 'assets' / 'catalogs'
@@ -18,17 +18,6 @@ class PublishedFileSet:
     number: int
     duration_ms: int
     hashes: dict[str, str]
-
-
-def public_url(url):
-    if not isinstance(url, str) or not url.isascii() or re.search(r'[\x00-\x20\x7f\\#]', url):
-        return False
-    try:
-        parsed = urlsplit(url)
-        return (url.startswith('https://') and bool(parsed.hostname) and parsed.username is None
-                and parsed.port != 0)
-    except ValueError:
-        return False
 
 
 def unique_fields(pairs):
@@ -79,17 +68,10 @@ def parse_feed(data):
 def load_feed(url):
     if not url:
         return {}
-    if not public_url(url):
-        raise ValueError('Expected a public HTTPS publisher feed URL')
-    try:
-        result = subprocess.run(['curl', '--disable', '--silent', '--show-error', '--fail', '--proto', '=https',
-                                 '--max-time', '60', '--max-filesize', str(64 << 20), '--', url],
-                                capture_output=True, check=True, timeout=65)
-    except subprocess.CalledProcessError as error:
-        raise ValueError(f'Publisher feed download failed (curl exit {error.returncode})') from None
-    except subprocess.TimeoutExpired:
-        raise ValueError('Publisher feed download timed out') from None
-    return parse_feed(result.stdout)
+    status, body = fetch_https(url, limit=64 << 20, timeout=60)
+    if status != 200:
+        raise ValueError(f'Publisher feed returned HTTP {status}')
+    return parse_feed(body)
 
 
 def catalog_inventory():

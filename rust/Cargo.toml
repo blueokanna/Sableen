@@ -14,7 +14,6 @@ crate-type = ["cdylib", "staticlib"]
 flutter_rust_bridge = "=2.13.0"
 courierust = { version = "1.1.3", default-features = false }
 nextjson = { version = "0.1.5", features = ["derive"] }
-recurse-x = { version = "0.2.6", default-features = false }
 rustbinary = { version = "0.1.10", default-features = false, features = [
     "compact",
 ] }

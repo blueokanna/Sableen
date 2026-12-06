@@ -43,6 +43,12 @@ Windows、Linux、macOS、iOS、Android 和 Web 的编译命令、系统依赖�
 python tool/ci/check_streams.py --require-episodes --report source-measurements.json
 ```
 
+`--probe-public` 可单独核验红果公开播放器页面列出的 MP4。报告记录公开分集标识、标注时长和实测文件时长，并附带尺寸与 SHA-256。公开播放器标识与授权清单分集 ID 分别核验。Rust 使用 Courierust 解析 HTTPS 主机和端口，片源工具核对 HTTP 状态与文件大小后才读取媒体。
+
+```sh
+python tool/ci/check_streams.py --probe-public https://hongguoduanju.com/player/7706512650816982040
+```
+
 内容方可通过 `SABLEEN_PUBLISHER_FEED` 指定公开 HTTPS 清单。顶层包含 `version`（整数 `1`）和 `episodes` 数组。每条记录包含字符串 `seriesId`、`episodeId`、从 1 开始的整数 `episodeNumber`、正片时长 `durationMs`，以及由 HTTPS `url` 和 SHA-256 `sha256` 构成的 `files` 数组。发布页省略或隐藏分集标识时，验收要求授权清单覆盖发布方标注的全季集数，并吻合仍可识别的分集 ID。使用 `python tool/refresh_catalogs.py` 更新剧单后，核对并提交生成的资源。Actions 使用同名仓库变量复核已提交的内容。[清单解析](tool/publisher_feed.py) · [剧单更新](tool/refresh_catalogs.py)
 
 ### 向内容方取得片源

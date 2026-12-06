@@ -547,16 +547,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "recurse-x"
-version = "0.2.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8a93c009b81c85fcf73c55c869958e72f6aa237bcffcde596819023cdc2a122d"
-dependencies = [
- "nextjson",
- "tzcraft",
-]
-
-[[package]]
 name = "redox_syscall"
 version = "0.5.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -601,7 +591,6 @@ dependencies = [
  "courierust",
  "flutter_rust_bridge",
  "nextjson",
- "recurse-x",
  "rustbinary",
  "tzcraft",
 ]

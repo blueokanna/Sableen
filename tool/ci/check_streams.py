@@ -10,8 +10,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from publisher_feed import load_feed
-from refresh_catalogs import (COMPATIBILITY_CODECS, HONGGUO, RANKS, ROOT, decode_end, episode_sources, video_track,
-                              fingerprint, media_snapshot, publication, published_series, published_video)
+from refresh_catalogs import (COMPATIBILITY_CODECS, HONGGUO, PLAYER_PAGE, RANKS, ROOT, decode_end, episode_sources,
+                              fingerprint, listed_ms, media_snapshot, publication, public_encodings, published_series,
+                              published_video, video_track)
 
 
 def check_file(path, source_hash):
@@ -120,6 +121,27 @@ def complete_series(tracks, count):
     return sorted(track['episode_number'] for track in tracks) == list(range(1, count + 1))
 
 
+def probe_public(page):
+    match = PLAYER_PAGE.fullmatch(page)
+    if match is None:
+        raise ValueError('Expected a public hongguoduanju.com player page')
+    video = published_video(publication(page), match[1], page)
+    if video is None:
+        raise ValueError('No verifiable video is listed for this public player page')
+    item, number, metadata = video
+    listed = listed_ms(metadata)
+    files = []
+    for url in public_encodings(metadata, item):
+        with media_snapshot(url) as path:
+            actual, width, height, codec = video_track(path)
+            decode_end(path, actual)
+            files.append({'url': url, 'width': width, 'height': height, 'codec_tag': codec,
+                          'measured_ms': actual, 'full': listed > 0 and abs(actual - listed) <= 1000,
+                          **fingerprint(path)})
+    return {'series_id': match[1], 'public_episode_id': item, 'episode_number': number,
+            'listed_ms': listed, 'files': files}
+
+
 def verify_catalogs(report, summary):
     feed = load_feed(os.environ.get('SABLEEN_PUBLISHER_FEED'))
     catalogs = {p.stem for p in ROOT.glob('*.json')}
@@ -173,13 +195,19 @@ def verify_catalogs(report, summary):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--require-episodes', action='store_true')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--require-episodes', action='store_true')
+    mode.add_argument('--probe-public', metavar='PLAYER_URL', help='Measure MP4s listed by one public player page')
     parser.add_argument('--report', type=Path, help='Write verified catalogs and any failure as JSON')
     args = parser.parse_args()
     report = {}
     summary = ['| Catalog | Files checked | Duration matched | Full 1080p | Complete series |',
                '| --- | ---: | ---: | ---: | ---: |']
     try:
+        if args.probe_public:
+            report.update(probe_public(args.probe_public))
+            print(json.dumps(report, indent=2))
+            return
         missing = verify_catalogs(report, summary)
         if args.require_episodes and missing:
             raise ValueError('Full-length 1080p or published resolution coverage incomplete for: ' + ', '.join(missing))
@@ -190,7 +218,7 @@ def main():
     finally:
         if args.report:
             args.report.write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
-        if path := os.getenv('GITHUB_STEP_SUMMARY'):
+        if not args.probe_public and (path := os.getenv('GITHUB_STEP_SUMMARY')):
             with open(path, 'a', encoding='utf-8') as f:
                 f.write('\n'.join(summary) + '\n')
 

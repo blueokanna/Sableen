@@ -5,7 +5,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from refresh_catalogs import HONGGUO, Publication, playable_encodings, public_encodings, published_series, published_video, quality_files
+from refresh_catalogs import (HONGGUO, Publication, media_snapshot, playable_encodings, public_encodings,
+                              published_series, published_video, quality_files)
 from check_streams import complete_series
 
 
@@ -89,3 +90,26 @@ class PublicEpisodeTests(unittest.TestCase):
                 self.assertIsNone(self.resolve(url, **change))
         self.assertIsNone(self.resolve(url.replace('/22/', '/24/')))
         self.assertIsNone(self.resolve('https://different.example/episode.mp4'))
+
+    def test_public_alias_requires_matching_page_and_media_identity(self):
+        alias = 'v1_firstEpisode'
+        url = f'{HONGGUO}/video/public/{alias}/360p.mp4'
+        result = self.resolve(url, item=alias, page_id=alias)
+        self.assertEqual(result[:2], (alias, 2))
+        self.assertEqual(public_encodings(result[2], alias), [url])
+        self.assertIsNone(self.resolve(url, item='v1_secondEpisode', page_id=alias))
+        self.assertIsNone(self.resolve(url, item=alias, page_id=alias, available=False))
+
+    def test_unrelated_metadata_cannot_invalidate_the_valid_public_graph(self):
+        doc = Publication('<script type="application/ld+json">{broken}</script>'
+                          '<script type="application/ld+json">{"@graph":null}</script>'
+                          '<script type="application/ld+json">{"@type":"TVSeason"}</script>'
+                          '<script>_ROUTER_DATA = {"loaderData":null};</script>')
+        self.assertEqual(doc.nodes, [{'@type': 'TVSeason'}])
+
+    def test_media_snapshot_rejects_incomplete_http_responses(self):
+        for status in (206, 301, 404):
+            with self.subTest(status=status), patch('refresh_catalogs.fetch_https', return_value=(status, b'')):
+                with self.assertRaisesRegex(ValueError, 'does not contain a complete file'), media_snapshot(
+                        'https://media.example.org/episode.mp4'):
+                    pass

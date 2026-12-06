@@ -43,6 +43,12 @@ Run the command below with `curl`, FFmpeg and ffprobe installed. The verifier co
 python tool/ci/check_streams.py --require-episodes --report source-measurements.json
 ```
 
+Use `--probe-public` to measure MP4s listed on a single public Hongguo player page. The report records the public episode identifier, listed and measured durations, track dimensions and SHA-256. The verifier treats public player identifiers and authorized feed IDs as independent evidence. Rust uses Courierust to parse HTTPS hosts and ports. The source tooling checks HTTP status and file size before probing media.
+
+```sh
+python tool/ci/check_streams.py --probe-public https://hongguoduanju.com/player/7706512650816982040
+```
+
 A publisher can supply a public HTTPS feed through `SABLEEN_PUBLISHER_FEED`. The top-level object contains integer `version` (`1`) and an `episodes` array. Each entry specifies string `seriesId` and `episodeId`, a one-based integer `episodeNumber`, the full cut’s `durationMs`, and a `files` array of HTTPS `url` and SHA-256 `sha256` pairs. If the public page omits or obscures episode identities, the authorized feed must cover the published season count and agree with every recognizable public episode ID. Run `python tool/refresh_catalogs.py`, review the generated assets and commit them together. Actions reads the repository variable of the same name to verify the committed content. [Feed parser](tool/publisher_feed.py) · [Catalog refresh](tool/refresh_catalogs.py)
 
 ### Obtaining a publisher feed

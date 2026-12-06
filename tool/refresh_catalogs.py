@@ -12,10 +12,18 @@ from urllib.parse import urlsplit
 from html.parser import HTMLParser
 from pathlib import Path
 from publisher_feed import RANKS, ROOT, load_feed
+from source_http import fetch_https, public_url
 
 
 HONGGUO = 'https://hongguoduanju.com'
+PLAYER_KEY = r'(?:[0-9]+|v1_[A-Za-z0-9_-]{8,128})'
+PLAYER_PAGE = re.compile(rf'{re.escape(HONGGUO)}/player/([0-9]+)(?:/({PLAYER_KEY}))?')
+PUBLIC_MP4 = re.compile(rf'/video/public/({PLAYER_KEY})/[0-9]+p\.mp4')
 COMPATIBILITY_CODECS = {'bvc2': 'bvc2', 'hev1': 'hevc', 'hvc1': 'hevc', 'av01': 'av1', 'vp09': 'vp9'}
+
+
+def object_fields(value):
+    return value if isinstance(value, dict) else {}
 
 
 class Publication(HTMLParser):
@@ -46,31 +54,38 @@ class Publication(HTMLParser):
 
     def handle_data(self, data):
         if self.script_type == 'application/ld+json':
-            obj = json.loads(data)
+            try:
+                obj = json.loads(data)
+            except json.JSONDecodeError:
+                return
             for node in obj if isinstance(obj, list) else [obj]:
-                if isinstance(node, dict):
-                    self.nodes.extend(n for n in node.get('@graph', [node]) if isinstance(n, dict))
+                if not isinstance(node, dict):
+                    continue
+                if isinstance(graph := node.get('@graph'), list):
+                    self.nodes.extend(n for n in graph if isinstance(n, dict))
+                elif '@type' in node:
+                    self.nodes.append(node)
         elif self.script_type == '' and data.lstrip().startswith('_ROUTER_DATA = '):
-            state, _ = json.JSONDecoder().raw_decode(data.lstrip()[len('_ROUTER_DATA = '):])
-            detail = state.get('loaderData', {}).get('detail_page', {}).get('seriesDetail')
+            try:
+                state, _ = json.JSONDecoder().raw_decode(data.lstrip()[len('_ROUTER_DATA = '):])
+            except json.JSONDecodeError:
+                return
+            loaders = object_fields(object_fields(state).get('loaderData'))
+            detail = object_fields(loaders.get('detail_page')).get('seriesDetail')
             if isinstance(detail, dict):
                 self.series_detail = detail
-            for route in state.get('loaderData', {}).values():
+            for route in loaders.values():
                 if isinstance(route, dict) and isinstance(route.get('publicVideoSeo'), dict):
                     self.public_video = route['publicVideoSeo']
 
 
 def get(url):
     for attempt in range(2):
-        result = subprocess.run(['curl', '--disable', '--silent', '--show-error', '--max-time', '20',
-                                 '--retry', '1', '--max-filesize', '2097152', '--proto', '=https',
-                                 '--write-out', '\n%{http_code}', '--', url],
-                                capture_output=True, check=True, timeout=50)
-        body, status = result.stdout.rsplit(b'\n', 1)
-        if status in (b'404', b'410') or status.startswith(b'3'):
+        status, body = fetch_https(url, limit=2 << 20, timeout=20)
+        if status in (404, 410) or 300 <= status < 400:
             return ''
-        if status != b'200':
-            raise ValueError(f'{url} returned HTTP {status.decode()}')
+        if status != 200:
+            raise ValueError(f'{url} returned HTTP {status}')
         if body.strip():
             return body.decode('utf-8')
         if attempt == 0:
@@ -86,17 +101,15 @@ def publication(url):
 def media_snapshot(url):
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder) / 'episode.mp4'
-        subprocess.run(['curl', '--disable', '--fail', '--silent', '--show-error', '--max-time', '90',
-                        '--retry', '1', '--max-filesize', '536870912', '--proto', '=https',
-                        '--output', str(path), '--', url], check=True, timeout=190)
+        status, _ = fetch_https(url, limit=512 << 20, timeout=90, output=path)
+        if status != 200 or path.stat().st_size == 0:
+            raise ValueError(f'Media response does not contain a complete file (HTTP {status})')
         yield path
 
 
 def fingerprint(path):
-    digest = hashlib.sha256()
     with path.open('rb') as stream:
-        for chunk in iter(lambda: stream.read(1 << 20), b''):
-            digest.update(chunk)
+        digest = hashlib.file_digest(stream, 'sha256')
     return {'bytes': path.stat().st_size, 'sha256': digest.hexdigest()}
 
 
@@ -106,8 +119,13 @@ def video_track(path):
                              'stream=width,height,duration,codec_tag_string:format=duration', '-of', 'json', str(path)],
                             capture_output=True, check=True, timeout=25)
     probe = json.loads(result.stdout)
-    track = next(iter(probe['streams']), {})
-    seconds = float(track.get('duration', probe['format']['duration']))
+    track = next(iter(probe.get('streams', [])), {})
+    value = track.get('duration')
+    if value in (None, 'N/A'):
+        value = object_fields(probe.get('format')).get('duration', 0)
+    if not isinstance(value, (str, int, float)):
+        raise ValueError(f'Invalid video duration at {path}')
+    seconds = float(value)
     width, height = track.get('width', 0), track.get('height', 0)
     if not math.isfinite(seconds) or seconds <= 0 or min(width, height) <= 0:
         raise ValueError(f'Invalid video at {path}')
@@ -125,35 +143,48 @@ def decode_end(path, duration):
 
 
 def published_video(doc, series_id, page, *, include_metadata=False):
-    """Follow the public season → episode → video links for this exact player page."""
+    """Resolve the public player page without treating aliases as catalog IDs."""
     base = f'{HONGGUO}/player/{series_id}'
-    match = re.fullmatch(re.escape(base) + r'(?:/(\d+))?', page)
-    if not match:
+    target = PLAYER_PAGE.fullmatch(page)
+    if not target or target[1] != series_id:
         return None
     detail = f'{HONGGUO}/detail?series_id={series_id}'
-    episode = next((n for n in doc.nodes if n.get('@type') == 'TVEpisode' and n.get('url') == page
-                    and n.get('@id') == page + '#episode' and (
-                        n.get('partOfSeason', {}).get('@id') == detail + '#season' or
-                        n.get('partOfSeries', {}).get('@id') == detail + '#series')), None)
-    if not episode or not isinstance(episode.get('video'), dict) or not episode['video'].get('@id'):
-        return None
-    video = next((n for n in doc.nodes if n.get('@type') == 'VideoObject' and n.get('url') == page
-                  and n.get('@id') == episode['video']['@id'] and n.get('about', {}).get('@id') == episode['@id']), None)
-    if not video:
-        return None
-    ids = {match[1]} if match[1] else set()
     public = doc.public_video
+    item = public.get('itemId')
+    if public and (public.get('available') is not True or str(public.get('seriesId')) != series_id
+                   or not isinstance(item, (str, int)) or not re.fullmatch(PLAYER_KEY, str(item))):
+        return None
+    pages = {page}
+    if page == base and public:
+        pages.add(f'{base}/{item}')
+    episodes = [n for n in doc.nodes if n.get('@type') == 'TVEpisode' and isinstance(url := n.get('url'), str)
+                and url in pages and n.get('@id') == url + '#episode'
+                and type(n.get('episodeNumber')) is int and n['episodeNumber'] > 0
+                and (object_fields(n.get('partOfSeason')).get('@id') == detail + '#season'
+                     or object_fields(n.get('partOfSeries')).get('@id') == detail + '#series')]
+    if len(episodes) != 1:
+        return None
+    episode = episodes[0]
+    video_id = object_fields(episode.get('video')).get('@id')
+    if not isinstance(video_id, str) or not video_id:
+        return None
+    videos = [n for n in doc.nodes if n.get('@type') == 'VideoObject' and n.get('url') == episode['url']
+              and n.get('@id') == video_id and object_fields(n.get('about')).get('@id') == episode['@id']]
+    if len(videos) != 1:
+        return None
+    video = videos[0]
+    identity = PLAYER_PAGE.fullmatch(episode['url'])[2]
+    ids = {identity} if identity else set()
     if public:
-        if public.get('available') is not True or str(public.get('seriesId')) != series_id:
-            return None
-        ids.add(str(public.get('itemId')))
+        ids.add(str(item))
     primary = video.get('contentUrl')
-    if isinstance(primary, str):
-        canonical = re.fullmatch(re.escape(HONGGUO) + r'/video/public/(\d+)/\d+p\.mp4', primary)
+    if isinstance(primary, str) and primary.startswith(HONGGUO + '/'):
+        canonical = PUBLIC_MP4.fullmatch(primary.removeprefix(HONGGUO))
         if canonical:
             ids.add(canonical[1])
-    if len(ids) != 1 or not re.fullmatch(r'[0-9]+', item_id := ids.pop()):
+    if len(ids) != 1:
         return None
+    item_id = ids.pop()
     # JSON-LD allows a VideoObject to refer to MediaObjects elsewhere in its graph.
     entries = video.get('encoding') or []
     encodings = []
@@ -181,21 +212,28 @@ def public_encodings(video, item_id):
         if not isinstance(entry, dict):
             continue
         url = entry.get('contentUrl')
-        if (not isinstance(url, str) or not url.isascii() or '\\' in url or any(c.isspace() for c in url)
-                or not re.match(r'^https://(?:[a-zA-Z0-9-]+\.)*hongguoduanju\.com/', url)):
+        if not public_url(url) or not re.match(r'^https://(?:[a-zA-Z0-9-]+\.)*hongguoduanju\.com/', url):
             continue
         uri = urlsplit(url)
         if uri.query or uri.fragment or not uri.path.lower().endswith('.mp4'):
             continue
-        canonical = re.fullmatch(r'/video/public/(\d+)/\d+p\.mp4', uri.path)
-        if (not canonical or canonical[1] == item_id) and url not in urls:
+        canonical = PUBLIC_MP4.fullmatch(uri.path)
+        if uri.path.startswith('/video/public/') and (canonical is None or canonical[1] != item_id):
+            continue
+        if url not in urls:
             urls.append(url)
     return urls
 
 
 def listed_ms(video):
-    declared = re.fullmatch(r'PT(?:(\d+)H)?(?:(\d+)M)?(?:([\d.]+)S)?', video.get('duration', ''))
-    return round(1000 * sum(float(v or 0) * unit for v, unit in zip(declared.groups(), (3600, 60, 1)))) if declared else 0
+    value = video.get('duration')
+    if not isinstance(value, str) or len(value) > 32:
+        return 0
+    declared = re.fullmatch(r'PT(?:([0-9]+)H)?(?:([0-9]+)M)?(?:([0-9]+(?:\.[0-9]+)?)S)?', value)
+    if not declared:
+        return 0
+    millis = round(1000 * sum(float(v or 0) * unit for v, unit in zip(declared.groups(), (3600, 60, 1))))
+    return millis if 0 < millis <= 0xffffffff else 0
 
 
 def has_full_file(episode):
@@ -428,9 +466,9 @@ def encode_poster(args, image=None):
 def cover_image(url):
     if not url or not re.fullmatch(r'https://p\d+-novel(?:-seo)?\.byteimg\.com/[^\s]+', url):
         raise ValueError('No supported publisher cover')
-    image = subprocess.run(['curl', '-fsS', '--max-time', '15', '--retry', '1', '--max-filesize',
-                            '8388608', '--proto', '=https', '--', url],
-                           capture_output=True, check=True, timeout=40).stdout
+    status, image = fetch_https(url, limit=8 << 20, timeout=15)
+    if status != 200 or not image:
+        raise ValueError(f'Publisher cover unavailable (HTTP {status})')
     args = ['-protocol_whitelist', 'pipe', '-max_pixels', '25000000', '-i', 'pipe:0']
     return encode_poster(args, image)
 
