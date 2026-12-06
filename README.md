@@ -45,6 +45,21 @@ python tool/ci/check_streams.py --require-episodes --report source-measurements.
 
 内容方可通过 `SABLEEN_PUBLISHER_FEED` 指定公开 HTTPS 清单。顶层包含 `version`（整数 `1`）和 `episodes` 数组。每条记录包含字符串 `seriesId`、`episodeId`、从 1 开始的整数 `episodeNumber`、正片时长 `durationMs`，以及由 HTTPS `url` 和 SHA-256 `sha256` 构成的 `files` 数组。发布页省略或隐藏分集标识时，验收要求授权清单覆盖发布方标注的全季集数，并吻合仍可识别的分集 ID。使用 `python tool/refresh_catalogs.py` 更新剧单后，核对并提交生成的资源。Actions 使用同名仓库变量复核已提交的内容。[清单解析](tool/publisher_feed.py) · [剧单更新](tool/refresh_catalogs.py)
 
+### 向内容方取得片源
+
+向权利人或获授权的内容供应商索取全季交付清单。交付应包含可由 GitHub 托管 runner 读取的稳定 HTTPS MP4、每个文件的 SHA-256、正片时长以及分集顺序。每集至少提供一档 Full HD，建议直接提供 H.264。确认授权覆盖六端播放、离线保存和 Web 发行包中的媒体分发。
+
+`hongguoTV` 依赖运行时第三方服务，ShortDrama Player 的内置后端使用官网开放集。穿山甲内容 SDK 的公开接入文档覆盖 Android 和 iOS，并要求应用资质审核。需要跨平台文件交付时，向内容方确认授权和交付方式。[hongguoTV](https://github.com/N3urda/hongguoTV) · [ShortDrama Player](https://github.com/zuomeizuoyang/shortdrama-player) · [内容 SDK 接入说明](https://www.csjplatform.com/supportcenter/28549)
+
+以下命令导出当前剧单的作品和分集 ID。供片方可按 `episodeIds` 数组的顺序确定每集序号。取得清单后，在同一终端配置 `SABLEEN_PUBLISHER_FEED`，先核对清单覆盖范围，再更新剧单并验证真实媒体。
+
+```sh
+python tool/publisher_feed.py inventory publisher-inventory.json
+python tool/publisher_feed.py check
+python tool/refresh_catalogs.py
+python tool/ci/check_streams.py --require-episodes --report source-measurements.json
+```
+
 具有兼容解码器的 FFmpeg 可在准备片库时将 SDR ByteVC2 等编码转换为 H.264。转换工具核对帧数、尺寸和轨道时间，并可通过 `--benchmark` 输出所用素材的耗时、SSIM 与文件摘要。[转码工具](tool/transcode_bytevc2.py)
 
 ## 稳定版发布

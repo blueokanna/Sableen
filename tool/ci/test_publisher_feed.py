@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from publisher_feed import parse_feed
+from publisher_feed import check_inventory, parse_feed
 from check_streams import check
 from refresh_catalogs import HONGGUO, Publication, episode_sources, hongguo_title, published_series
 
@@ -27,9 +27,27 @@ class PublisherFeedTests(unittest.TestCase):
         versioned = self.url + '?edition=2'
         delivery = self.feed(dict(self.record, files=[{'url': versioned, 'sha256': self.digest}]))
         self.assertIn(versioned, delivery['11']['22'].hashes)
-        for url in ['http://media.example.org/2.mp4', 'https://user@media.example.org/2.mp4']:
+        for url in ['http://media.example.org/2.mp4', 'https://user@media.example.org/2.mp4',
+                    'https://media.example.org:0/2.mp4', 'https://media.example.org:invalid/2.mp4']:
             with self.subTest(url=url), self.assertRaises(ValueError):
                 self.feed(dict(self.record, files=[{'url': url, 'sha256': self.digest}]))
+
+    def test_feed_rejects_ambiguous_records_before_downloads(self):
+        with self.assertRaisesRegex(ValueError, 'Duplicate JSON field'):
+            parse_feed('{"version": 1, "version": 1, "episodes": []}')
+        with self.assertRaisesRegex(ValueError, 'Duplicate episode number'):
+            self.feed(self.record, dict(self.record, episodeId='29'))
+        with self.assertRaisesRegex(ValueError, 'Invalid publisher media record'):
+            self.feed(dict(self.record, files=[{'url': self.url, 'sha256': None}]))
+
+    def test_feed_preflight_compares_inventory_ids_and_order(self):
+        inventory = [{'seriesId': '11', 'episodeIds': ['21', '22']}]
+        first = dict(self.record, episodeId='21', episodeNumber=1)
+        self.assertEqual(check_inventory(self.feed(self.record, first), inventory), 2)
+        with self.assertRaisesRegex(ValueError, '1 missing, 1 outside the catalog, 1 out of order'):
+            check_inventory(self.feed(dict(first, episodeId='29'), dict(self.record, episodeNumber=3)), inventory)
+        with self.assertRaisesRegex(ValueError, '1 series outside the catalog'):
+            check_inventory(self.feed(self.record, first, dict(first, seriesId='12')), inventory)
 
     def test_listing_and_publisher_must_agree(self):
         delivery = self.feed(self.record)['11']['22']
@@ -51,7 +69,7 @@ class PublisherFeedTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'a complete publisher feed is required'):
                     published_series(detail, self.feed(self.record))
                 with self.assertRaisesRegex(ValueError, 'a complete publisher feed is required'):
-                    published_series(detail, self.feed(first, dict(self.record, episodeNumber=1)))
+                    published_series(detail, self.feed(first, dict(self.record, episodeNumber=3)))
                 series = published_series(detail, self.feed(self.record, first))
                 self.assertEqual(series['published_ids'], ['21', '22'])
                 self.assertEqual(series['episode'], [])

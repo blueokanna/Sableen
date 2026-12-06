@@ -45,6 +45,21 @@ python tool/ci/check_streams.py --require-episodes --report source-measurements.
 
 A publisher can supply a public HTTPS feed through `SABLEEN_PUBLISHER_FEED`. The top-level object contains integer `version` (`1`) and an `episodes` array. Each entry specifies string `seriesId` and `episodeId`, a one-based integer `episodeNumber`, the full cut’s `durationMs`, and a `files` array of HTTPS `url` and SHA-256 `sha256` pairs. If the public page omits or obscures episode identities, the authorized feed must cover the published season count and agree with every recognizable public episode ID. Run `python tool/refresh_catalogs.py`, review the generated assets and commit them together. Actions reads the repository variable of the same name to verify the committed content. [Feed parser](tool/publisher_feed.py) · [Catalog refresh](tool/refresh_catalogs.py)
 
+### Obtaining a publisher feed
+
+Request a complete season manifest from the rights holder or an authorized content supplier. Delivery requires stable HTTPS MP4s reachable from GitHub-hosted runners, file SHA-256 digests, full-cut durations and episode order. Supply at least one Full HD rendition per episode, preferably in H.264. Confirm that the license covers playback on all six targets, offline downloads and redistribution of media in the Web archive.
+
+`hongguoTV` uses third-party services at runtime. The bundled ShortDrama Player backend uses episodes available on the official website. Pangle documents its content SDK for Android and iOS and requires application approval. Ask the provider specifically about cross-platform file delivery and distribution rights. [hongguoTV](https://github.com/N3urda/hongguoTV) · [ShortDrama Player](https://github.com/zuomeizuoyang/shortdrama-player) · [Content SDK onboarding](https://www.csjplatform.com/en/supportcenter/28549)
+
+Export the current series and episode IDs for the supplier. The position in each `episodeIds` array determines the one-based episode number. After receiving a feed, set `SABLEEN_PUBLISHER_FEED` in the same shell, check the inventory coverage, refresh the catalogs and verify the media.
+
+```sh
+python tool/publisher_feed.py inventory publisher-inventory.json
+python tool/publisher_feed.py check
+python tool/refresh_catalogs.py
+python tool/ci/check_streams.py --require-episodes --report source-measurements.json
+```
+
 During catalog preparation, FFmpeg with a compatible decoder can convert SDR ByteVC2 and other supported codecs to H.264. The converter checks frame count, dimensions and track timing. Its `--benchmark` option reports timings, SSIM and file digests for the supplied input. [Conversion tool](tool/transcode_bytevc2.py)
 
 ## Stable releases

@@ -11,12 +11,10 @@ import time
 from urllib.parse import urlsplit
 from html.parser import HTMLParser
 from pathlib import Path
-from publisher_feed import load_feed
+from publisher_feed import RANKS, ROOT, load_feed
 
 
-ROOT = Path(__file__).resolve().parents[1] / 'assets' / 'catalogs'
 HONGGUO = 'https://hongguoduanju.com'
-RANKS = {'hongguo': 'hot-real-drama', 'comic': 'hot-comic-drama'}
 COMPATIBILITY_CODECS = {'bvc2': 'bvc2', 'hev1': 'hevc', 'hvc1': 'hevc', 'av01': 'av1', 'vp09': 'vp9'}
 
 
