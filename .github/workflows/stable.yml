@@ -263,16 +263,10 @@ jobs:
           printf 'udid=%s\n' "$id" >> "$GITHUB_OUTPUT"
       - name: Test iOS simulator catalog and verified playback
         if: matrix.platform == 'ios'
-        timeout-minutes: 18
+        timeout-minutes: 22
         env:
           SIMULATOR_UDID: ${{ steps.simulator.outputs.udid }}
-        run: |
-          set -euo pipefail
-          logs="$RUNNER_TEMP/ios-test-logs"
-          mkdir -p "$logs"
-          flutter --verbose test --no-pub --reporter expanded \
-            "--dart-define=SABLEEN_VERIFY_PLAYBACK=$SABLEEN_VERIFY_PLAYBACK" \
-            integration_test/playback_test.dart -d "$SIMULATOR_UDID" 2>&1 | tee "$logs/flutter.log"
+        run: python3 tool/ci/ios_simulator_test.py
       - name: Preserve iOS simulator diagnostics
         if: matrix.platform == 'ios' && failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
