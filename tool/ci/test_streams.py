@@ -162,7 +162,7 @@ class PublicEpisodeTests(unittest.TestCase):
               patch('check_streams.check', return_value=track) as check):
             self.assertEqual(verify_catalogs({'hongguo': [show]}, {}, report, [], strict=True,
                                              shard=f'hongguo-{EPISODES_PER_SHARD}'), [])
-            check.assert_called_once_with(('11', {'id': ids[-1]}), {}, {'11': set()}, verify_web=True)
+            check.assert_called_once_with(('11', {'id': ids[-1]}), {}, {'11': {}}, verify_web=True)
             track['episode_number'] = 1
             with self.assertRaisesRegex(ValueError, 'Stale episode identity or order'):
                 verify_catalogs({'hongguo': [show]}, {}, report, [], strict=True, shard=f'hongguo-{EPISODES_PER_SHARD}')

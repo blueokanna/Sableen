@@ -43,9 +43,10 @@ Run the command below with `curl`, FFmpeg and ffprobe installed. The verifier co
 python tool/ci/check_streams.py --require-episodes --report source-measurements.json
 ```
 
-Use `--probe-public` to measure MP4s listed on a single public Hongguo player page. The report records the public episode identifier, listed and measured durations, track dimensions and SHA-256. The verifier treats public player identifiers and authorized feed IDs as independent evidence. Rust uses Courierust to parse HTTPS hosts and ports. The source tooling checks HTTP status and file size before probing media.
+Use `--probe-season` to inspect the season’s declared count, public episode order, player identifiers and MP4 URLs. Use `--probe-public` to read a listed file and measure its duration, dimensions and SHA-256.
 
 ```sh
+python tool/ci/check_streams.py --probe-season 'https://hongguoduanju.com/detail?series_id=7706512650816982040'
 python tool/ci/check_streams.py --probe-public https://hongguoduanju.com/player/7706512650816982040
 ```
 
@@ -57,7 +58,7 @@ Request a complete season manifest from the rights holder or an authorized conte
 
 `hongguoTV` uses third-party services at runtime. The bundled ShortDrama Player backend uses episodes available on the official website. Pangle documents its content SDK for Android and iOS and requires application approval. Ask the provider specifically about cross-platform file delivery and distribution rights. [hongguoTV](https://github.com/N3urda/hongguoTV) · [ShortDrama Player](https://github.com/zuomeizuoyang/shortdrama-player) · [Content SDK onboarding](https://www.csjplatform.com/en/supportcenter/28549)
 
-Export the current series and episode IDs for the supplier. The position in each `episodeIds` array determines the one-based episode number. After receiving a feed, set `SABLEEN_PUBLISHER_FEED` in the same shell, check the inventory coverage, refresh the catalogs and verify the media.
+Export the current series and episode IDs for the supplier. The position in each `episodeIds` array determines the one-based episode number. Append newly published episodes in sequence and preserve existing IDs and positions. After receiving a feed, set `SABLEEN_PUBLISHER_FEED` in the same shell. Import checks the season’s current declared count and recognizable episode IDs, along with episode numbers and durations available on public players. The app uses the authorized catalog IDs for episode selection and resume.
 
 ```sh
 python tool/publisher_feed.py inventory publisher-inventory.json

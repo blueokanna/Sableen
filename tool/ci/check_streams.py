@@ -4,16 +4,15 @@ from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
-import re
 import subprocess
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from publisher_feed import download_feed, parse_feed
-from refresh_catalogs import (COMPATIBILITY_CODECS, HONGGUO, PLAYER_PAGE, RANKS, ROOT, decode_end, episode_sources,
+from refresh_catalogs import (COMPATIBILITY_CODECS, DETAIL_PAGE, HONGGUO, PLAYER_PAGE, RANKS, ROOT, decode_end, episode_sources,
                               fingerprint, has_full_file, listed_ms, media_snapshot, publication, public_encodings,
-                              published_series, published_video, video_track)
+                              public_season, published_series, published_video, video_track)
 from source_http import fetch_https
 
 
@@ -37,20 +36,33 @@ def check_file(path, source_hash):
     return duration, width, height, codec
 
 
-def check(record, feed=None, listed_pages=None, *, verify_web=False):
+def check(record, feed=None, public_episodes=None, *, verify_web=False):
     series, episode = record
-    page = episode['page']
-    if not re.fullmatch(re.escape(HONGGUO) + rf'/player/{re.escape(series)}(?:/{re.escape(episode["id"])})?', page):
-        raise ValueError('Invalid player page')
-    media = episode['url']
+    catalog_page = episode.get('page')
     item_id = episode['id']
+    player = None
+    if catalog_page is not None:
+        player = PLAYER_PAGE.fullmatch(catalog_page) if isinstance(catalog_page, str) else None
+        if player is None or player[1] != series or player[2] not in (None, item_id):
+            raise ValueError('Invalid player page')
+    media = episode['url']
     delivery = (feed or {}).get(series, {}).get(item_id)
-    from_page = not delivery or listed_pages is None or page in listed_pages[series]
-    resolved = published_video(publication(page), series, page, include_metadata=delivery is not None) if from_page else None
+    entry = (public_episodes or {}).get(series, {}).get(item_id)
+    listed_page = entry['url'] if entry else None
+    if listed_page is None and (not delivery or public_episodes is None):
+        listed_page = catalog_page
+    page = listed_page or catalog_page or f'{series}/{item_id}'
+    resolved = (published_video(publication(listed_page), series, listed_page, include_metadata=delivery is not None)
+                if listed_page else None)
     if not resolved and not delivery:
         raise ValueError(f'Published episode or video changed on {page}')
     number = delivery.number if delivery else resolved[1]
-    listed, urls = episode_sources(resolved, item_id, number, delivery)
+    if player is not None and player[2] is None and number != 1:
+        raise ValueError('The series player URL refers to episode 1')
+    if entry and entry['episodeNumber'] != number:
+        raise ValueError(f'Published episode number changed for {item_id}')
+    listed, urls = episode_sources(resolved, item_id, number, delivery,
+                                   public_id=entry.get('publicId') if entry else None)
     if media not in urls:
         raise ValueError(f'Published media changed on {page}')
     for mirror in episode.get('mirrors', []):
@@ -152,6 +164,31 @@ def probe_public(page):
             'listed_ms': listed, 'files': files}
 
 
+def probe_season(detail):
+    match = DETAIL_PAGE.fullmatch(detail)
+    if match is None:
+        raise ValueError('Expected a public hongguoduanju.com detail page')
+    season = public_season(detail)
+    if season is None:
+        raise ValueError('No verifiable season metadata is listed on the detail page')
+    series_id = match[1]
+
+    def inspect(entry):
+        page, key, number = entry['url'], entry['publicId'], entry['episodeNumber']
+        resolved = published_video(publication(page), series_id, page, include_metadata=True)
+        if resolved and resolved[:2] != (key, number):
+            raise ValueError(f'Public player disagrees with {detail} for episode {number}')
+        video = resolved[2] if resolved else {}
+        return {'episode_number': number, 'public_episode_id': key, 'page': page, 'listed_ms': listed_ms(video),
+                'public_mp4s': public_encodings(video, key)}
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        episodes = list(pool.map(inspect, season['episode']))
+    return {'series_id': series_id, 'declared_episodes': season['numberOfEpisodes'],
+            'listed_entries': season['listed_count'], 'numeric_episode_ids': season['numeric_ids'],
+            'episodes': episodes}
+
+
 def read_catalogs():
     catalogs = {p.stem for p in ROOT.glob('*.json')}
     if catalogs != set(RANKS):
@@ -210,18 +247,19 @@ def verify_catalogs(catalogs, feed, report, summary, *, strict=False, shard=None
                 raise ValueError(f'{category} has no media')
             detail_pages = [f'{HONGGUO}/detail?series_id={d["id"]}' for d in dramas]
             seasons = list(pool.map(lambda page: published_series(page, feed), detail_pages))
-            listed_pages = {}
+            public_episodes = {}
             for drama, season in zip(dramas, seasons):
                 count = (season or {}).get('numberOfEpisodes')
                 if type(count) is not int or count < 1 or drama.get('episode_count') != count:
                     raise ValueError(f'Invalid or stale episode count for {drama["id"]}')
                 if drama.get('published_ids') != season['published_ids']:
                     raise ValueError(f'Stale episode identity or order for {drama["id"]}')
-                listed_pages[drama['id']] = {e['url'] for e in season['episode']}
+                ids = season['published_ids']
+                public_episodes[drama['id']] = {ids[e['episodeNumber'] - 1]: e for e in season['episode']}
 
             def verify(record):
                 try:
-                    return check(record, feed, listed_pages, verify_web=strict)
+                    return check(record, feed, public_episodes, verify_web=strict)
                 except (ValueError, OSError, subprocess.SubprocessError) as error:
                     raise ValueError(f'{record[0]}/{record[1]["id"]}: {error}') from None
 
@@ -270,6 +308,7 @@ def main():
     mode.add_argument('--require-episodes', action='store_true')
     mode.add_argument('--plan', action='store_true', help='Check catalog coverage and emit CI shards and feed digest')
     mode.add_argument('--probe-public', metavar='PLAYER_URL', help='Measure MP4s listed by one public player page')
+    mode.add_argument('--probe-season', metavar='DETAIL_URL', help='Inspect public episode links and listed MP4s')
     parser.add_argument('--shard', help='Verify one shard from --plan')
     parser.add_argument('--feed-sha256', help='Require the feed snapshot selected by --plan')
     parser.add_argument('--report', type=Path, help='Write verified catalogs and any failure as JSON')
@@ -280,8 +319,8 @@ def main():
     summary = ['| Catalog | Files checked | Duration matched | Full 1080p | Complete series |',
                '| --- | ---: | ---: | ---: | ---: |']
     try:
-        if args.probe_public:
-            report.update(probe_public(args.probe_public))
+        if args.probe_public or args.probe_season:
+            report.update(probe_public(args.probe_public) if args.probe_public else probe_season(args.probe_season))
             print(json.dumps(report, indent=2))
             return
         catalogs = read_catalogs()
@@ -307,7 +346,8 @@ def main():
     finally:
         if args.report:
             args.report.write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
-        if not args.probe_public and (not args.plan or 'error' in report) and (path := os.getenv('GITHUB_STEP_SUMMARY')):
+        if (not (args.probe_public or args.probe_season) and (not args.plan or 'error' in report)
+                and (path := os.getenv('GITHUB_STEP_SUMMARY'))):
             with open(path, 'a', encoding='utf-8') as f:
                 f.write('\n'.join(summary) + '\n')
 

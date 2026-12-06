@@ -7,7 +7,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from publisher_feed import check_inventory, parse_feed
 from check_streams import check
-from refresh_catalogs import HONGGUO, Publication, episode_sources, hongguo_title, published_series
+from refresh_catalogs import HONGGUO, Publication, episode_sources, hongguo_title, public_season, published_series
 
 
 class PublisherFeedTests(unittest.TestCase):
@@ -46,6 +46,10 @@ class PublisherFeedTests(unittest.TestCase):
         inventory = [{'seriesId': '11', 'episodeIds': ['21', '22']}]
         first = dict(self.record, episodeId='21', episodeNumber=1)
         self.assertEqual(check_inventory(self.feed(self.record, first), inventory), 2)
+        added = dict(self.record, episodeId='23', episodeNumber=3)
+        self.assertEqual(check_inventory(self.feed(first, self.record, added), inventory), 3)
+        with self.assertRaisesRegex(ValueError, 'episode numbers must cover 1 through 3'):
+            check_inventory(self.feed(first, self.record, dict(added, episodeNumber=4)), inventory)
         with self.assertRaisesRegex(ValueError, '1 missing, 1 outside the catalog, 1 out of order'):
             check_inventory(self.feed(dict(first, episodeId='29'), dict(self.record, episodeNumber=3)), inventory)
         with self.assertRaisesRegex(ValueError, '1 series outside the catalog'):
@@ -94,6 +98,7 @@ class PublisherFeedTests(unittest.TestCase):
         episode, = show['episodes']
         self.assertEqual((episode['id'], episode['title'], episode['url']), ('22', '第2集', self.url))
         self.assertEqual(episode['durationMs'], episode['listedMs'])
+        self.assertNotIn('page', episode)
         self.series['published_ids'].reverse()
         with self.assertRaises(ValueError):
             self.import_episode()
@@ -106,7 +111,8 @@ class PublisherFeedTests(unittest.TestCase):
 
     def test_episode_page_duration_is_checked_even_without_a_media_link(self):
         episode, = self.import_episode()['episodes']
-        page = episode['page']
+        page = f'{HONGGUO}/player/11/22'
+        episode['page'] = page
         graph = [
             {'@type': 'TVEpisode', '@id': page + '#episode', 'url': page, 'episodeNumber': 2,
              'partOfSeason': {'@id': HONGGUO + '/detail?series_id=11#season'}, 'video': {'@id': page + '#video'}},
@@ -122,7 +128,62 @@ class PublisherFeedTests(unittest.TestCase):
             hongguo_title({'url': HONGGUO + '/detail?series_id=11'}, feed)
         with (patch('check_streams.publication', return_value=doc),
               self.assertRaisesRegex(ValueError, 'disagrees with the episode listing')):
-            check(('11', episode), feed, {'11': {page}})
+            check(('11', episode), feed, {'11': {'22': graph[0]}})
+
+    def test_public_alias_checks_episode_number_and_duration_without_changing_catalog_id(self):
+        alias = 'v1_secondEpisode'
+        page = f'{HONGGUO}/player/11/{alias}'
+        duration = 'PT2M51S'
+        video_url = f'{HONGGUO}/video/public/{alias}/360p.mp4'
+        self.series['episode'] = [{'url': page, 'episodeNumber': 2, 'publicId': alias}]
+        resolved = (alias, 2, {'duration': duration, 'contentUrl': video_url})
+        with (patch('refresh_catalogs.publication') as importer_lookup,
+              patch('refresh_catalogs.published_video', return_value=resolved)):
+            episode, = self.import_episode()['episodes']
+            importer_lookup.assert_called_once_with(page)
+        self.assertEqual((episode['id'], episode['url']), ('22', self.url))
+        self.assertNotIn('page', episode)
+        feed = self.feed(self.record)
+        with (patch('check_streams.publication') as page_lookup,
+              patch('check_streams.published_video', return_value=resolved),
+              patch('check_streams.media_snapshot') as snapshot, patch('check_streams.check_file', return_value=(171000, 1280, 720, 'avc1')),
+              patch('check_streams.fingerprint', return_value={'bytes': 1000, 'sha256': self.digest})):
+            source = {'url': page, 'episodeNumber': 2, 'publicId': alias}
+            result = check(('11', episode), feed, {'11': {'22': source}})
+            self.assertEqual((result['episode_id'], result['episode_number']), ('22', 2))
+            page_lookup.assert_called_once_with(page)
+            snapshot.assert_called_once_with(self.url)
+            with self.assertRaisesRegex(ValueError, 'Published episode identity changed'):
+                episode_sources((alias, 3, {'duration': duration}), '22', 2, feed['11']['22'], public_id=alias)
+            with self.assertRaisesRegex(ValueError, 'disagrees with the episode listing'):
+                episode_sources((alias, 2, {'duration': 'PT10S'}), '22', 2, feed['11']['22'], public_id=alias)
+
+    def test_public_season_uses_ordinal_evidence_for_aliases_and_rejects_swaps(self):
+        detail = f'{HONGGUO}/detail?series_id=11'
+        alias1, alias2 = 'v1_firstEpisode', 'v1_secondEpisode'
+        base = f'{HONGGUO}/player/11'
+        node = {'@type': 'TVSeason', 'url': detail, 'numberOfEpisodes': 2, 'episode': [
+            {'url': base, '@id': base + '#episode', 'episodeNumber': 1},
+            {'url': f'{base}/{alias2}', '@id': f'{base}/{alias2}#episode', 'episodeNumber': 2},
+        ]}
+
+        def document(*ids):
+            metadata = {'loaderData': {'detail_page': {'seriesDetail': {'series_id': '11', 'vid_list': ids}}}}
+            return Publication(f'<script type="application/ld+json">{json.dumps(node)}</script>'
+                               f'<script>_ROUTER_DATA = {json.dumps(metadata)};</script>')
+
+        first = dict(self.record, episodeId='21', episodeNumber=1)
+        with patch('refresh_catalogs.publication', return_value=document(alias1, alias2)):
+            listing = public_season(detail)
+            self.assertEqual([e['publicId'] for e in listing['episode']], [alias1, alias2])
+            self.assertEqual(listing['numeric_ids'], {})
+            with self.assertRaisesRegex(ValueError, 'a complete publisher feed is required'):
+                published_series(detail)
+            series = published_series(detail, self.feed(self.record, first))
+            self.assertEqual(series['published_ids'], ['21', '22'])
+        with (patch('refresh_catalogs.publication', return_value=document(alias2, alias1)),
+              self.assertRaisesRegex(ValueError, 'Conflicting public episode identifiers')):
+            public_season(detail)
 
     def test_release_check_independently_checks_the_delivery(self):
         episode, = self.import_episode()['episodes']
@@ -130,10 +191,10 @@ class PublisherFeedTests(unittest.TestCase):
         evidence = {'bytes': episode['bytes'], 'sha256': self.digest}
         with (patch('check_streams.media_snapshot'), patch('check_streams.check_file', return_value=(171000,1280,720,'avc1')),
               patch('check_streams.fingerprint', return_value=evidence), patch('check_streams.publication') as lookup):
-            result = check(('11', episode), feed, {'11': set()})
+            result = check(('11', episode), feed, {'11': {}})
             self.assertTrue(result['full'])
             self.assertFalse(result['full_hd'])
             lookup.assert_not_called()
             changed = self.feed(dict(self.record, files=[{'url': self.url, 'sha256': 'b'*64}]))
             with self.assertRaises(ValueError):
-                check(('11', episode), changed, {'11': set()})
+                check(('11', episode), changed, {'11': {}})

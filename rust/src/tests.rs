@@ -188,7 +188,16 @@ fn bundled_catalogs_have_unique_ids_and_valid_media() {
             assert!(ids.insert(drama.id));
             for episode in drama.episodes {
                 assert!(valid_address(&episode.url));
-                assert!(episode.page.is_some_and(|p| p.starts_with(&series_page)));
+                if let Some(page) = episode.page {
+                    assert!(page.starts_with(&series_page));
+                } else {
+                    assert!(
+                        episode
+                            .duration_ms
+                            .zip(episode.listed_ms)
+                            .is_some_and(|(measured, listed)| measured.abs_diff(listed) <= 1000)
+                    );
+                }
                 assert!(episode.sha256.is_some() && episode.bytes.is_some());
                 assert!(episode.duration_ms.is_some_and(|ms| ms > 0));
                 assert!(episode.listed_ms.is_some_and(|ms| ms > 0));

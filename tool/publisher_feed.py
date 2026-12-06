@@ -79,12 +79,14 @@ def load_feed(url):
     return parse_feed(download_feed(url)) if url else {}
 
 
-def catalog_inventory():
+def catalog_inventory(catalogs=None):
+    if catalogs is None:
+        catalogs = {category: json.loads((ROOT / f'{category}.json').read_bytes())['dramas'] for category in RANKS}
     return [
         {'category': category, 'seriesId': drama['id'], 'title': drama['title'],
          'episodeIds': drama['published_ids']}
-        for category in RANKS
-        for drama in json.loads((ROOT / f'{category}.json').read_bytes())['dramas']
+        for category, dramas in catalogs.items()
+        for drama in dramas
     ]
 
 
@@ -97,14 +99,17 @@ def check_inventory(feed, inventory):
         new_ids = len(delivered.keys() - set(ids))
         wrong_order = sum(delivered[item].number != number for number, item in enumerate(ids, start=1)
                           if item in delivered)
-        if missing or new_ids or wrong_order:
+        contiguous = all(episode.number <= len(delivered) for episode in delivered.values())
+        if not contiguous:
+            errors.append(f'{series}: episode numbers must cover 1 through {len(delivered)}')
+        if missing or wrong_order:
             errors.append(f'{series}: {missing} missing, {new_ids} outside the catalog, {wrong_order} out of order')
     unknown = feed.keys() - expected.keys()
     if unknown:
         errors.append(f'{len(unknown)} series outside the catalog')
     if errors:
         raise ValueError('Feed does not cover the catalog inventory:\n' + '\n'.join(errors))
-    return sum(map(len, expected.values()))
+    return sum(map(len, feed.values()))
 
 
 def main():
@@ -112,7 +117,7 @@ def main():
     commands = parser.add_subparsers(dest='command', required=True)
     export = commands.add_parser('inventory', help='Export the committed catalog IDs in episode order')
     export.add_argument('output', type=Path)
-    check = commands.add_parser('check', help='Check complete feed coverage against the committed catalog')
+    check = commands.add_parser('check', help='Check committed IDs and contiguous additions in a publisher feed')
     check.add_argument('url', nargs='?', default=os.environ.get('SABLEEN_PUBLISHER_FEED'))
     args = parser.parse_args()
     try:
@@ -125,7 +130,7 @@ def main():
             if not args.url:
                 raise ValueError('Set SABLEEN_PUBLISHER_FEED or pass the authorized HTTPS feed URL')
             count = check_inventory(load_feed(args.url), inventory)
-            print(f'Feed covers {count} episode IDs in published order across {len(inventory)} series')
+            print(f'Feed preserves committed episode order and supplies {count} episodes across {len(inventory)} series')
     except (ValueError, OSError) as error:
         raise SystemExit(str(error)) from None
 

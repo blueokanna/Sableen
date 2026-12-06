@@ -43,9 +43,10 @@ Windows、Linux、macOS、iOS、Android 和 Web 的编译命令、系统依赖�
 python tool/ci/check_streams.py --require-episodes --report source-measurements.json
 ```
 
-`--probe-public` 可单独核验红果公开播放器页面列出的 MP4。报告记录公开分集标识、标注时长和实测文件时长，并附带尺寸与 SHA-256。公开播放器标识与授权清单分集 ID 分别核验。Rust 使用 Courierust 解析 HTTPS 主机和端口，片源工具核对 HTTP 状态与文件大小后才读取媒体。
+`--probe-season` 核对官网详情页的标注集数、分集顺序、公开播放标识和播放器列出的 MP4 地址。`--probe-public` 实际读取单集公开文件，记录测得的时长、尺寸和 SHA-256。
 
 ```sh
+python tool/ci/check_streams.py --probe-season 'https://hongguoduanju.com/detail?series_id=7706512650816982040'
 python tool/ci/check_streams.py --probe-public https://hongguoduanju.com/player/7706512650816982040
 ```
 
@@ -57,7 +58,7 @@ python tool/ci/check_streams.py --probe-public https://hongguoduanju.com/player/
 
 `hongguoTV` 依赖运行时第三方服务，ShortDrama Player 的内置后端使用官网开放集。穿山甲内容 SDK 的公开接入文档覆盖 Android 和 iOS，并要求应用资质审核。需要跨平台文件交付时，向内容方确认授权和交付方式。[hongguoTV](https://github.com/N3urda/hongguoTV) · [ShortDrama Player](https://github.com/zuomeizuoyang/shortdrama-player) · [内容 SDK 接入说明](https://www.csjplatform.com/supportcenter/28549)
 
-以下命令导出当前剧单的作品和分集 ID。供片方可按 `episodeIds` 数组的顺序确定每集序号。取得清单后，在同一终端配置 `SABLEEN_PUBLISHER_FEED`，先核对清单覆盖范围，再更新剧单并验证真实媒体。
+以下命令导出当前剧单的作品和分集 ID。供片方可按 `episodeIds` 数组的顺序确定每集序号。作品增更时，在末尾连续添加新的分集记录，并保留原有 ID 和集序。取得清单后，在同一终端配置 `SABLEEN_PUBLISHER_FEED`。导入前会核对官网最新标注的总集数、能识别的分集 ID，以及公开播放器可核对的集号和时长。授权清单的 ID 继续用于应用内选集和续播。
 
 ```sh
 python tool/publisher_feed.py inventory publisher-inventory.json

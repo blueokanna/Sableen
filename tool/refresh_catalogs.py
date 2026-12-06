@@ -17,6 +17,7 @@ from source_http import fetch_https, public_url
 
 HONGGUO = 'https://hongguoduanju.com'
 PLAYER_KEY = r'(?:[0-9]+|v1_[A-Za-z0-9_-]{8,128})'
+DETAIL_PAGE = re.compile(rf'{re.escape(HONGGUO)}/detail\?series_id=([0-9]+)')
 PLAYER_PAGE = re.compile(rf'{re.escape(HONGGUO)}/player/([0-9]+)(?:/({PLAYER_KEY}))?')
 PUBLIC_MP4 = re.compile(rf'/video/public/({PLAYER_KEY})/[0-9]+p\.mp4')
 COMPATIBILITY_CODECS = {'bvc2': 'bvc2', 'hev1': 'hevc', 'hvc1': 'hevc', 'av01': 'av1', 'vp09': 'vp9'}
@@ -243,10 +244,11 @@ def has_full_file(episode):
             and re.fullmatch('[0-9a-f]{64}', episode.get('sha256') or '') is not None)
 
 
-def published_series(detail, feed=None):
-    match = re.fullmatch(re.escape(HONGGUO) + r'/detail\?series_id=(\d+)', detail)
+def public_season(detail):
+    match = DETAIL_PAGE.fullmatch(detail)
     if not match:
         return None
+    series_id = match[1]
     doc = publication(detail)
     seasons = [n for n in doc.nodes if n.get('url') == detail and n.get('@type') in ('TVSeries', 'TVSeason')
                and type(n.get('numberOfEpisodes')) is int]
@@ -256,45 +258,69 @@ def published_series(detail, feed=None):
     metadata = doc.series_detail
     ids = metadata.get('vid_list')
     count = series['numberOfEpisodes']
-    if metadata.get('series_id') != match[1] or count < 1 or not isinstance(ids, list) or len(ids) > count:
+    if (metadata.get('series_id') != series_id or count < 1 or not isinstance(ids, list) or len(ids) > count
+            or any(n['numberOfEpisodes'] != count for n in seasons)):
         raise ValueError(f'Invalid published episode metadata for {detail}')
-    numeric_ids = [(index, item) for index, item in enumerate(ids)
-                   if isinstance(item, str) and re.fullmatch('[0-9]+', item)]
-    if len({item for _, item in numeric_ids}) != len(numeric_ids):
-        raise ValueError(f'Duplicate episode ID in {detail}')
-    complete_listing = len(numeric_ids) == count
-    if not complete_listing:
-        deliveries = (feed or {}).get(match[1], {})
-        ordered = sorted(deliveries, key=lambda item: deliveries[item].number)
-        if (len(ordered) != count or any(deliveries[item].number != number
-                                         for number, item in enumerate(ordered, start=1))):
-            raise ValueError(f'{detail} declares {count} episodes but exposes {len(ids)} entries '
-                             f'and {len(numeric_ids)} catalog IDs; a complete publisher feed is required')
-        if any(ordered[index] != item for index, item in numeric_ids):
-            raise ValueError(f'Publisher feed disagrees with visible episode IDs for {detail}')
-        ids = ordered
+    keys = {number: item for number, item in enumerate(ids, start=1)
+            if isinstance(item, str) and re.fullmatch(PLAYER_KEY, item)}
     listed = series.get('episode') or []
-    base = f'{HONGGUO}/player/{match[1]}'
-    player_page = re.compile(re.escape(base) + r'(?:/([0-9]+))?')
-    entries = []
+    entries = {}
     for entry in (listed if isinstance(listed, list) else [listed]):
         if not isinstance(entry, dict) or not isinstance(url := entry.get('url'), str):
             continue
-        player = player_page.fullmatch(url)
-        if player is None or (not complete_listing and player[1] is None):
+        player = PLAYER_PAGE.fullmatch(url)
+        if player is None or player[1] != series_id:
             continue
         number = entry.get('episodeNumber')
         if (type(number) is not int or not 1 <= number <= count or entry.get('@id') != url + '#episode'
-                or (player[1] or ids[0]) != ids[number - 1]):
+                or (player[2] is None and number != 1)
+                or (entry.get('partOfSeason') is not None
+                    and object_fields(entry['partOfSeason']).get('@id') != detail + '#season')):
             raise ValueError(f'Invalid published player link for {detail}: {url}')
-        entries.append(entry)
-    known = {entry['url'] for entry in entries}
-    numbers = {item: i for i, item in enumerate(ids, start=1)}
-    for link in sorted(doc.player_links - known):
-        player = player_page.fullmatch(link)
-        if player and (player[1] is not None or complete_listing) and (number := numbers.get(player[1] or ids[0])):
-            entries.append({'url': link, '@id': link + '#episode', 'episodeNumber': number})
-    return {**series, 'episode': entries, 'published_ids': ids}
+        key = player[2] or keys.get(number)
+        if key is None:
+            continue
+        if keys.setdefault(number, key) != key:
+            raise ValueError(f'Conflicting public episode identifiers for {detail}, episode {number}')
+        entries.setdefault(number, {'url': url, 'episodeNumber': number, 'publicId': key})
+
+    numbers = {key: number for number, key in keys.items()}
+    if len(numbers) != len(keys):
+        raise ValueError(f'Duplicate episode ID in {detail}')
+    numeric_ids = {number: key for number, key in keys.items() if key.isascii() and key.isdigit()}
+    for link in sorted(doc.player_links):
+        player = PLAYER_PAGE.fullmatch(link)
+        if not player or player[1] != series_id:
+            continue
+        key = player[2] or (keys[1] if len(numeric_ids) == count else None)
+        if key in numbers:
+            number = numbers[key]
+            entries.setdefault(number, {'url': link, 'episodeNumber': number, 'publicId': key})
+    return {**series, 'episode': [entries[number] for number in sorted(entries)],
+            'listed_count': len(ids), 'numeric_ids': numeric_ids}
+
+
+def published_series(detail, feed=None):
+    series = public_season(detail)
+    if series is None:
+        return None
+    count = series['numberOfEpisodes']
+    numeric_ids = series['numeric_ids']
+    series_id = DETAIL_PAGE.fullmatch(detail)[1]
+    deliveries = (feed or {}).get(series_id, {})
+    if len(numeric_ids) == count:
+        ids = [numeric_ids[number] for number in range(1, count + 1)]
+    else:
+        if not deliveries:
+            raise ValueError(f'{detail} declares {count} episodes but exposes {series["listed_count"]} entries '
+                             f'and {len(numeric_ids)} catalog IDs; a complete publisher feed is required')
+        ids = sorted(deliveries, key=lambda item: deliveries[item].number)
+        if (len(ids) != count or any(deliveries[item].number != number for number, item in enumerate(ids, start=1))):
+            raise ValueError(f'{detail}: a complete publisher feed is required for {count} published episodes; '
+                             f'delivery has {len(deliveries)} records')
+        if any(ids[number - 1] != item for number, item in numeric_ids.items()):
+            raise ValueError(f'Publisher feed disagrees with visible episode IDs for {detail}')
+    return {**series, 'published_ids': ids}
 
 
 def quality_files(primary, verified, listed):
@@ -342,14 +368,15 @@ def playable_encodings(verified, listed, folder):
     raise ValueError('No verified encoding could be prepared for playback')
 
 
-def episode_sources(resolved, item_id, number, delivery):
+def episode_sources(resolved, item_id, number, delivery, *, public_id=None):
     video = {}
+    public_id = public_id or item_id
     if resolved:
-        if resolved[:2] != (item_id, number):
+        if resolved[:2] != (public_id, number) or (public_id != item_id and not delivery):
             raise ValueError(f'Published episode identity changed for {item_id}')
         video = resolved[2]
     total = listed_ms(video)
-    urls = public_encodings(video, item_id)
+    urls = public_encodings(video, item_id) if public_id == item_id else []
     if delivery:
         if number != delivery.number or (total and abs(total - delivery.duration_ms) > 1000):
             raise ValueError(f'Publisher feed disagrees with the episode listing for {item_id}')
@@ -358,40 +385,32 @@ def episode_sources(resolved, item_id, number, delivery):
     return total, urls
 
 
-def hongguo_title(item, feed=None):
+def hongguo_title(item, feed=None, *, series=None):
     detail = item['url']
-    series = published_series(detail, feed)
+    if series is None:
+        series = published_series(detail, feed)
     if not series:
         return None
     series_id = detail.rsplit('=', 1)[1]
     episodes = []
     tags = []
-    used = set()
+    base = f'{HONGGUO}/player/{series_id}'
     supplied = (feed or {}).get(series_id, {})
-    entries = list(series['episode'])
-    listed_numbers = {entry['episodeNumber'] for entry in entries}
+    entries = {entry['episodeNumber']: entry for entry in series['episode']}
     for item_id, delivery in supplied.items():
         number = delivery.number
         if number > len(series['published_ids']) or series['published_ids'][number-1] != item_id:
             raise ValueError(f'Publisher feed disagrees with the episode order for {series_id}/{item_id}')
-        if number not in listed_numbers:
-            page = f'{HONGGUO}/player/{series_id}/{item_id}'
-            entries.append({'url': page, '@id': page + '#episode', 'episodeNumber': number})
-    for entry in sorted(entries, key=lambda e: e['episodeNumber']):
-        page = entry['url']
-        match = re.fullmatch(re.escape(f'{HONGGUO}/player/{series_id}') + r'(?:/(\d+))?', page)
-        number = entry['episodeNumber']
-        if not match or type(number) is not int or not 1 <= number <= len(series['published_ids']):
-            continue
-        item_id = series['published_ids'][number-1]
-        if (match[1] or series['published_ids'][0]) != item_id or entry['@id'] != page + '#episode':
-            raise ValueError(f'Episode order changed for {page}')
-        if item_id in used:
-            continue
+    for number, item_id in enumerate(series['published_ids'], start=1):
+        entry = entries.get(number)
+        listed_page = entry['url'] if entry else None
+        page = listed_page if listed_page in (base, f'{base}/{item_id}') else None
+        location = listed_page or f'{series_id}/{item_id}'
         delivery = supplied.get(item_id)
-        resolved = (published_video(publication(page), series_id, page, include_metadata=delivery is not None)
-                    if number in listed_numbers else None)
-        total, urls = episode_sources(resolved, item_id, number, delivery)
+        resolved = (published_video(publication(listed_page), series_id, listed_page, include_metadata=delivery is not None)
+                    if listed_page else None)
+        total, urls = episode_sources(resolved, item_id, number, delivery,
+                                      public_id=entry.get('publicId') if entry else None)
         if not urls:
             continue
         verified = []
@@ -411,9 +430,9 @@ def hongguo_title(item, feed=None):
             except (subprocess.SubprocessError, ValueError, KeyError) as error:
                 if supplied_file:
                     raise
-                print(f'Unavailable published media on {page}: {error}', flush=True)
+                print(f'Unavailable published media for {location}: {error}', flush=True)
         if not verified:
-            raise ValueError(f'No usable published media on {page}')
+            raise ValueError(f'No usable published media for {location}')
         primary, choices, converted = playable_encodings(verified, total, ROOT.parent / 'renditions')
         media, actual, _, _, evidence, _ = primary
         if delivery:
@@ -424,14 +443,13 @@ def hongguo_title(item, feed=None):
         label = f'第{number}集'
         if not total or abs(actual - total) > 1000:
             label += f' · {round(actual / 1000)} 秒片段'
-        episodes.append({'id': item_id, 'title': label, 'url': media, 'page': page,
+        episodes.append({'id': item_id, 'title': label, 'url': media, **({'page': page} if page else {}),
                          'durationMs': actual, 'listedMs': total, **evidence,
                          **({'mirrors': mirrors} if mirrors else {})})
         if choices:
             episodes[-1]['encodings'] = choices
         if converted:
             episodes[-1]['_renditions'] = converted
-        used.add(item_id)
         if resolved:
             tags.extend(resolved[2].get('genre') or [])
     if episodes:
@@ -502,11 +520,23 @@ def main():
     feed = load_feed(feed_url)
     existing = {}
     if feed_url:
-        check_inventory(feed, catalog_inventory())
         for category in RANKS:
             existing[category] = json.loads((ROOT / f'{category}.json').read_bytes())['dramas']
+        check_inventory(feed, catalog_inventory(existing))
     with (concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool,
           concurrent.futures.ThreadPoolExecutor(max_workers=2) as images):
+        published = {}
+        if feed_url:
+            pages = sorted(f'{HONGGUO}/detail?series_id={d["id"]}' for dramas in existing.values() for d in dramas)
+            for detail, season in zip(pages, pool.map(lambda page: published_series(page, feed), pages)):
+                if season is None:
+                    raise ValueError(f'No verifiable season metadata at {detail}')
+                deliveries = feed[DETAIL_PAGE.fullmatch(detail)[1]]
+                ids = season['published_ids']
+                if len(deliveries) != len(ids) or any(item not in deliveries or deliveries[item].number != number
+                                                     for number, item in enumerate(ids, start=1)):
+                    raise ValueError(f'{detail}: publisher feed disagrees with the {len(ids)} published episodes')
+                published[detail] = season
         for category, slug in RANKS.items():
             if feed_url:
                 items = [{'url': f'{HONGGUO}/detail?series_id={d["id"]}', 'image': d.get('cover')}
@@ -515,7 +545,7 @@ def main():
                 rank = publication(f'{HONGGUO}/rank/{slug}')
                 items = next(n['itemListElement'] for n in rank.nodes if n.get('@type') == 'ItemList')
             titles, pending, primary = [], [], {}
-            for drama in pool.map(lambda item: hongguo_title(item, feed), items):
+            for drama in pool.map(lambda item: hongguo_title(item, feed, series=published.get(item['url'])), items):
                 if drama is None:
                     continue
                 for episode in drama['episodes']:
