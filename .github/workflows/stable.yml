@@ -296,6 +296,9 @@ jobs:
       - name: Build Android release with the release plugin registrant
         run: |
           set -o pipefail
+          init_dir="${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
+          mkdir -p "$init_dir"
+          cp tool/ci/flutter-gradle-repositories.gradle "$init_dir/sableen-flutter-repositories.gradle"
           log="$RUNNER_TEMP/android-release-build.log"
           for delay in 20 60 0; do
             if flutter build apk --release 2>&1 | tee "$log"; then
