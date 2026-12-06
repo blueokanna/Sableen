@@ -2,7 +2,7 @@
 <h1 align="center">Sableen 红果剧场</h1>
 <p align="center"><a href="README_EN.md">English</a> · <a href="https://github.com/blueokanna/Sableen/actions/workflows/stable.yml">GitHub Actions</a> · <a href="https://github.com/blueokanna/Sableen/releases">GitHub Releases</a></p>
 
-Sableen 使用 Flutter 构建短剧与漫剧播放器，使用 Rust 解析剧单、校验媒体记录并管理观看历史。应用支持按作品或题材检索、按集续播和离线下载，历史与偏好保存在设备上。
+Sableen 是一个独立维护的跨平台短剧与漫剧客户端。Flutter 负责界面与播放交互，Rust 负责剧单解析、媒体记录验证和历史编码。当前版本提供游客模式，设备内保存观看记录与偏好。
 
 **当前片库**来自仓库内的两份剧单。20 部短剧列有 1,596 集，20 部漫剧列有 6,804 集。40 条媒体记录均为首集片段，按记录时长与发布方标注时长核对，符合正片条件的记录为 **0 条**。当前快照无法通过稳定版片源验收。[短剧剧单](assets/catalogs/hongguo.json) · [漫剧剧单](assets/catalogs/comic.json)
 
@@ -10,13 +10,17 @@ Sableen 使用 Flutter 构建短剧与漫剧播放器，使用 Rust 解析剧单
 
 ## 播放与离线存储
 
-剧场按发布顺序展示分集。缺少正片的分集显示「暂无正片」。有正片时可切换倍速与已收录的清晰度，自动连播在缺集处停止。历史按作品和分集 ID 保存，最多保留 512 条。
+剧场可按剧名、题材或分类检索，支持真人短剧与漫剧。全屏播放时，上滑切换至下一集，下滑切换至上一集。播完后按发布集序连播，遇到缺集停止。在该季最后一集播放完毕后，自动选择当前会话中尚未播放、且有可用正片的推荐剧集。没有观看记录时，推荐列表随机排列。后续推荐以有效观看时长、题材和近期观看权重为依据。
+
+分集支持倍速与清晰度选择。历史按作品和分集 ID 保存，最多保留 512 条，重新打开时优先恢复已有进度。缺少正片的分集显示「暂无正片」。红果账号授权和跨设备历史同步需要平台提供可用接口与授权。1.0.2 仅提供本机续播。[红果隐私政策](https://reading.snssdk.com/wap-hongguo/dr-privacy-v3.html) · [穿山甲内容 SDK 说明](https://www.csjplatform.com/supportcenter/28549)
+
+应用采用 `material_ui 1.12.0`。主题启用 Material 3，并使用库提供的 Expressive 图标按钮与抬升按钮，以及新版滑块和进度指示器。原生播放器优先使用平台可用的硬件解码能力。Web 端由浏览器选择解码路径，实际能力取决于设备、驱动和编码格式。
 
 原生下载队列使用系统代理，最多并发下载两集，每集最多发出两条 Range 请求。任务可暂停、续传，并可在片源失败后尝试登记的镜像。文件通过字节数与 SHA-256 校验后才标记为已保存。Web 端使用当前站点的 Cache Storage，清除站点数据会移除离线副本。
 
 ## 构建与验证
 
-应用版本为 `1.0.2+3`，Rust 核心为 `1.0.2`。CI 固定 Flutter `3.47.9`（Dart `3.13.7`）、Rust `1.99.1` 和 flutter_rust_bridge `2.13.0`。在仓库根目录执行以下质量检查。发布工具测试需要 Python 3.12 或更高版本。
+发行版本为 `1.0.2`。Flutter 构建号为 `3`，Rust 核心、Flutter FFI 插件及 Apple Pod 均使用 `1.0.2`。CI 固定 Flutter `3.47.9`（Dart `3.13.7`）、Rust `1.99.1` 和 flutter_rust_bridge `2.13.0`。在仓库根目录执行以下质量检查。发布工具需要 Python 3.11 或更高版本。
 
 ```sh
 flutter pub get --enforce-lockfile
@@ -56,3 +60,13 @@ python tool/ci/check_streams.py --require-episodes --report source-measurements.
 | macOS、iOS | CI 构建 | macOS 应用与 iOS 模拟器播放测试，iOS 真机目标执行无签名构建 |
 
 Android 发布签名读取仓库密钥 `ANDROID_RELEASE_KEYSTORE`（Base64 密钥库，别名 `sableen`）、`ANDROID_RELEASE_PASSWORD`（密钥库及私钥的共同口令）和仓库变量 `ANDROID_RELEASE_CERT_SHA256`（小写十六进制指纹）。发行附件附带 `SHA256SUMS`。可用 `gh attestation verify <file> --repo blueokanna/Sableen` 核验构建来源。
+
+## 免责声明
+
+Sableen 由个人独立开发及维护，用于学习研究和技术交流。项目与红果短剧及其运营主体无隶属、合作、代言或官方授权关系。第三方名称和商标仅用于识别相关服务，其权利归相应权利人所有。
+
+- **第三方内容与服务**。第三方平台负责其服务、接口和内容的运营。视频、封面、文字及其他素材的权利归权利人所有。仓库许可证仅适用于相应的项目代码，第三方内容及服务的使用须取得相应授权。[项目许可证](LICENSE)
+- **使用边界**。使用者应遵守适用法律、平台服务条款及权利人的授权范围。禁止规避付费、访问控制或其他保护措施，禁止未经授权下载、复制、传播内容或用于商业经营。学习研究用途仍受上述约束。
+- **可用性与账号风险**。第三方可变更、限制或停止服务。剧单、播放、下载及第三方账号服务的可用性取决于平台与授权范围。通过非官方客户端使用第三方服务可能遇到访问受限或数据差异。
+- **责任范围**。本项目按现状提供。在适用法律允许的范围内，维护者不对项目使用产生的损失承担责任。本声明保留法律规定不得排除或限制的权利与责任。
+- **权利反馈**。权利人可通过 Issues 提交相关作品、涉及位置和权属依据。维护者核实后将依情况更正、移除内容或停用功能。请勿在公开 Issue 中提交账号凭据或其他敏感信息。[问题反馈](https://github.com/blueokanna/Sableen/issues)

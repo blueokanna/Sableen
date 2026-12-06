@@ -119,7 +119,6 @@ class TheaterNavigation extends StatelessWidget {
       sigmaY: liquid ? 10 : 12,
       bounded: true,
     );
-    // Restore some chroma lost to the blur without changing neutral backgrounds.
     const saturation = ui.ColorFilter.matrix(<double>[
       1.16,
       -.14,

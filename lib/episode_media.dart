@@ -22,20 +22,30 @@ extension DramaPlayback on Drama {
     );
   }
 
-  int? nextEpisodeIndex(int current) {
+  int? nextEpisodeIndex(int current) => _adjacentEpisodeIndex(current, 1);
+
+  int? previousEpisodeIndex(int current) => _adjacentEpisodeIndex(current, -1);
+
+  bool endsSeasonAt(int current) {
     final ids = publishedIds;
-    if (ids == null) {
-      final next = current + 1;
-      return next < episodes.length && episodes[next].isFullLength
-          ? next
-          : null;
+    return ids == null
+        ? current == episodes.length - 1
+        : ids.lastOrNull == episodes[current].id;
+  }
+
+  int? _adjacentEpisodeIndex(int current, int offset) {
+    final ids = publishedIds;
+    final position = ids?.indexOf(episodes[current].id) ?? current;
+    final adjacent = position + offset;
+    if (position < 0 ||
+        adjacent < 0 ||
+        adjacent >= (ids?.length ?? episodes.length)) {
+      return null;
     }
-    final position = ids.indexOf(episodes[current].id);
-    if (position < 0 || position + 1 == ids.length) return null;
-    final next = episodes.indexWhere(
-      (e) => e.id == ids[position + 1] && e.isFullLength,
-    );
-    return next < 0 ? null : next;
+    final next = ids == null
+        ? adjacent
+        : episodes.indexWhere((e) => e.id == ids[adjacent]);
+    return next < 0 || !episodes[next].isFullLength ? null : next;
   }
 
   int? startingIndex({String? selectedId, Progress? last}) {
@@ -81,7 +91,6 @@ extension EpisodeMedia on Episode {
     durationMs: durationMs,
     listedMs: listedMs,
     encodings: encodings,
-    adBreaks: adBreaks,
     mirrors: file.sha256 == sha256 ? mirrors : null,
   );
 
@@ -108,7 +117,6 @@ extension EpisodeMedia on Episode {
       id: id,
       title: title,
       page: page,
-      adBreaks: adBreaks,
       durationMs: durationMs,
       listedMs: listedMs,
       url: main?.url ?? url,

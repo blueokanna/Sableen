@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart' show rootBundle;
@@ -14,8 +15,8 @@ class Library extends ChangeNotifier {
   Library(this.disk);
 
   final SharedPreferencesAsync disk;
-  // Preserve progress for Hongguo titles carried over from version 1.0.0.
   static const _historyKey = 'history.v1.builtin.public.v1';
+  final _random = Random();
   List<Drama> dramas = const [];
   List<Progress> history = const [];
   Map<String, Drama> byId = const {};
@@ -55,7 +56,6 @@ class Library extends ChangeNotifier {
       catalogs.add(items);
     }
     byId = titles;
-    // Alternate chart entries without disturbing either publisher's ranking.
     dramas = [
       for (var rank = 0; catalogs.any((items) => rank < items.length); rank++)
         for (final items in catalogs)
@@ -95,12 +95,25 @@ class Library extends ChangeNotifier {
       .firstOrNull;
 
   Future<List<Drama>> ranked() async {
+    if (!history.any((entry) => entry.watchedMs > 0)) {
+      return List<Drama>.of(dramas)..shuffle(_random);
+    }
     final ids = await recommendations(
       candidates: [for (final d in dramas) Candidate(id: d.id, tags: d.tags)],
       entries: history,
       now: DateTime.now().millisecondsSinceEpoch ~/ 1000,
     );
     return [for (final id in ids) ?byId[id]];
+  }
+
+  Future<Drama?> nextDrama(Set<String> playedInSession) async {
+    final rankedTitles = await ranked();
+    return rankedTitles
+        .where(
+          (drama) =>
+              drama.episodes.isNotEmpty && !playedInSession.contains(drama.id),
+        )
+        .firstOrNull;
   }
 
   Future<void> _persist() {

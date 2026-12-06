@@ -146,7 +146,6 @@ class DownloadQueue extends ChangeNotifier {
         }
       }
     }
-    // Recheck any earlier entries if the OS or the user removed a saved file.
     for (final job in jobs.values.toList()) {
       final hash = job.episode.sha256!;
       if (job.state == DownloadState.saved &&

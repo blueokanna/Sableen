@@ -119,11 +119,14 @@ def main(check_offline=False):
         title = json.loads(Path(f'assets/catalogs/{key}.json').read_text('utf8'))['dramas'][0]
         full = {e['id']: e for e in title['episodes'] if has_full_file(e)}
         episode = next((full[item] for item in title['published_ids'] if item in full), None)
+        tap(wait_for_node(lambda text: label in text, 60))
+        title_node = wait_for_node(lambda text: title['title'] in text, 60)
         if episode is None:
+            tap(title_node)
+            wait_for_node(lambda text: '暂无正片' in text, 15)
             raise ValueError(f"No full episode for playback verification of {title['title']}")
         aspect, frames = reference_frames(episode)
-        tap(wait_for_node(lambda text: label in text, 60))
-        tap(wait_for_node(lambda text: title['title'] in text, 60))
+        tap(title_node)
         width, height = observe_video(aspect, frames)
         center = ['adb', 'shell', 'input', 'tap', str(width // 2), str(height // 2)]
         subprocess.run(center, check=True)

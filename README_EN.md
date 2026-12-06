@@ -2,7 +2,7 @@
 <h1 align="center">Sableen</h1>
 <p align="center"><a href="README.md">简体中文</a> · <a href="https://github.com/blueokanna/Sableen/actions/workflows/stable.yml">GitHub Actions</a> · <a href="https://github.com/blueokanna/Sableen/releases">GitHub Releases</a></p>
 
-Sableen is a Flutter player for Chinese short dramas and animated series. Its Rust core parses catalogs, validates media records and manages viewing history. Users can search by title or genre, resume an episode and save verified media for offline playback. History and preferences are stored on the device.
+Sableen is an independently maintained, cross-platform player for Chinese short dramas and animated series. Flutter provides the interface and playback controls. The Rust core parses catalogs, validates media records and encodes viewing history. The current version offers guest access and stores viewing history and preferences on the device.
 
 **Catalog status.** The two bundled catalogs list 1,596 episodes across 20 live-action titles and 6,804 across 20 animated titles. All 40 media records describe first-episode previews. Comparing the recorded video durations with the publisher’s listed durations gives **0 full episodes**. This snapshot does not meet the stable release requirements. [Live-action catalog](assets/catalogs/hongguo.json) · [Animated catalog](assets/catalogs/comic.json)
 
@@ -10,13 +10,17 @@ Sableen is a Flutter player for Chinese short dramas and animated series. Its Ru
 
 ## Playback and offline storage
 
-The episode picker follows the publisher’s sequence. “暂无正片” identifies an episode awaiting a full file. For available episodes, the player supports speed and rendition selection. Autoplay stops at a gap in the sequence. The app retains up to 512 history entries keyed by series and episode ID.
+The theater supports title and genre search across live-action and animated catalogs. Swipe up or down in fullscreen playback to move to the next or previous episode. Autoplay follows the published sequence and stops at a gap. When the final episode finishes, the player chooses a recommended series with available full episodes and excludes titles already played in the current session. Recommendations start in random order and adapt to actual viewing time, genre and recency as history accumulates.
+
+The player supports speed and rendition selection and resumes from local progress. The app retains up to 512 entries keyed by series and episode ID. “暂无正片” marks episodes awaiting a full file. Hongguo sign-in and cross-device history require an authorized provider integration. Version 1.0.2 supports on-device resume. [Hongguo privacy policy](https://reading.snssdk.com/wap-hongguo/dr-privacy-v3.html) · [Pangle content SDK documentation](https://www.csjplatform.com/en/supportcenter/28549)
+
+The interface uses `material_ui 1.12.0`, with Material 3 theming, the library’s Expressive icon and elevated button variants, and the newer slider and progress indicator geometry. The native player prefers available hardware decoders. Browsers select their own decoding path. Actual acceleration depends on the device, drivers and codec.
 
 Native downloads follow system proxy settings and process up to two episodes concurrently, with up to two HTTP range requests per episode. Transfers can pause, resume and retry using a cataloged mirror. A file becomes available offline after byte-count and SHA-256 verification. The Web app uses the site’s Cache Storage. Clearing site data removes those copies.
 
 ## Build and verification
 
-The application version is `1.0.2+3` and the Rust core version is `1.0.2`. CI pins Flutter `3.47.9` (Dart `3.13.7`), Rust `1.99.1` and flutter_rust_bridge `2.13.0`. Run the following checks from the repository root. The release tooling tests require Python 3.12 or newer.
+The release version is `1.0.2`. Flutter uses build number `3`. The Rust core, Flutter FFI plugin and Apple pods all use `1.0.2`. CI pins Flutter `3.47.9` (Dart `3.13.7`), Rust `1.99.1` and flutter_rust_bridge `2.13.0`. Run these checks from the repository root. Release tooling requires Python 3.11 or newer.
 
 ```sh
 flutter pub get --enforce-lockfile
@@ -56,3 +60,13 @@ Pull requests run verification. For pushes to `main` and manual runs on `main`, 
 | macOS and iOS | CI builds | macOS and iOS simulator playback, unsigned iOS device build |
 
 Android signing uses repository secrets `ANDROID_RELEASE_KEYSTORE` (Base64 keystore with alias `sableen`) and `ANDROID_RELEASE_PASSWORD` (shared keystore and key password), plus the repository variable `ANDROID_RELEASE_CERT_SHA256` (lowercase hexadecimal fingerprint). Releases include `SHA256SUMS`. Verify a file’s build provenance with `gh attestation verify <file> --repo blueokanna/Sableen`.
+
+## Disclaimer
+
+Sableen is an independently developed and maintained project for technical study and exchange. It has no affiliation, partnership, endorsement or official authorization from Hongguo or its operator. Third-party names and trademarks identify the relevant services and remain the property of their respective owners.
+
+- **Third-party content and services.** Third-party operators control their services, interfaces and content. Rights to videos, cover images, text and other materials belong to their respective owners. The repository license applies to the applicable project code. Use of third-party content or services requires the relevant permissions. [Project license](LICENSE)
+- **Permitted use.** Users must comply with applicable law, service terms and permissions from rights holders. Do not circumvent payment requirements, access controls or other protective measures, or download, reproduce, distribute or commercially exploit material without authorization. These obligations also apply to technical study and research.
+- **Availability and account risk.** Third parties may change, limit or discontinue their services. Catalog, playback, download and account availability depend on the provider and the scope of authorization. Use of an unofficial client may result in access restrictions or discrepancies in data.
+- **Limitation of liability.** The project is provided as is. To the extent permitted by applicable law, maintainers disclaim liability for losses arising from its use. Statutory rights and liabilities that cannot be excluded or limited remain in effect.
+- **Rights inquiries.** Rights holders can open an issue identifying the work and the specific material in question and providing evidence of ownership or authority to act. Maintainers will review the report and correct or remove the material or disable the relevant functionality as appropriate. Keep credentials and other sensitive information out of public issues. [Issue tracker](https://github.com/blueokanna/Sableen/issues)

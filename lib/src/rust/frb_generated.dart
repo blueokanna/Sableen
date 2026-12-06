@@ -297,18 +297,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  AdBreak dco_decode_ad_break(dynamic raw) {
-    // Codec=Dco (DartCObject based), see doc to use other codecs
-    final arr = raw as List<dynamic>;
-    if (arr.length != 2)
-      throw Exception('unexpected arr length: expect 2 but see ${arr.length}');
-    return AdBreak(
-      startMs: dco_decode_u_32(arr[0]),
-      endMs: dco_decode_u_32(arr[1]),
-    );
-  }
-
-  @protected
   bool dco_decode_bool(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw as bool;
@@ -353,8 +341,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   Episode dco_decode_episode(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 11)
-      throw Exception('unexpected arr length: expect 11 but see ${arr.length}');
+    if (arr.length != 10)
+      throw Exception('unexpected arr length: expect 10 but see ${arr.length}');
     return Episode(
       id: dco_decode_String(arr[0]),
       title: dco_decode_String(arr[1]),
@@ -366,7 +354,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       encodings: dco_decode_opt_list_video_encoding(arr[7]),
       durationMs: dco_decode_opt_box_autoadd_u_32(arr[8]),
       listedMs: dco_decode_opt_box_autoadd_u_32(arr[9]),
-      adBreaks: dco_decode_opt_list_ad_break(arr[10]),
     );
   }
 
@@ -374,12 +361,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   List<String> dco_decode_list_String(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return (raw as List<dynamic>).map(dco_decode_String).toList();
-  }
-
-  @protected
-  List<AdBreak> dco_decode_list_ad_break(dynamic raw) {
-    // Codec=Dco (DartCObject based), see doc to use other codecs
-    return (raw as List<dynamic>).map(dco_decode_ad_break).toList();
   }
 
   @protected
@@ -440,12 +421,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   List<String>? dco_decode_opt_list_String(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw == null ? null : dco_decode_list_String(raw);
-  }
-
-  @protected
-  List<AdBreak>? dco_decode_opt_list_ad_break(dynamic raw) {
-    // Codec=Dco (DartCObject based), see doc to use other codecs
-    return raw == null ? null : dco_decode_list_ad_break(raw);
   }
 
   @protected
@@ -512,14 +487,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  AdBreak sse_decode_ad_break(SseDeserializer deserializer) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    var var_startMs = sse_decode_u_32(deserializer);
-    var var_endMs = sse_decode_u_32(deserializer);
-    return AdBreak(startMs: var_startMs, endMs: var_endMs);
-  }
-
-  @protected
   bool sse_decode_bool(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return deserializer.buffer.getUint8() != 0;
@@ -573,7 +540,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_encodings = sse_decode_opt_list_video_encoding(deserializer);
     var var_durationMs = sse_decode_opt_box_autoadd_u_32(deserializer);
     var var_listedMs = sse_decode_opt_box_autoadd_u_32(deserializer);
-    var var_adBreaks = sse_decode_opt_list_ad_break(deserializer);
     return Episode(
       id: var_id,
       title: var_title,
@@ -585,7 +551,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       encodings: var_encodings,
       durationMs: var_durationMs,
       listedMs: var_listedMs,
-      adBreaks: var_adBreaks,
     );
   }
 
@@ -597,18 +562,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var ans_ = <String>[];
     for (var idx_ = 0; idx_ < len_; ++idx_) {
       ans_.add(sse_decode_String(deserializer));
-    }
-    return ans_;
-  }
-
-  @protected
-  List<AdBreak> sse_decode_list_ad_break(SseDeserializer deserializer) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-
-    var len_ = sse_decode_i_32(deserializer);
-    var ans_ = <AdBreak>[];
-    for (var idx_ = 0; idx_ < len_; ++idx_) {
-      ans_.add(sse_decode_ad_break(deserializer));
     }
     return ans_;
   }
@@ -723,17 +676,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  List<AdBreak>? sse_decode_opt_list_ad_break(SseDeserializer deserializer) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-
-    if (sse_decode_bool(deserializer)) {
-      return (sse_decode_list_ad_break(deserializer));
-    } else {
-      return null;
-    }
-  }
-
-  @protected
   List<VideoEncoding>? sse_decode_opt_list_video_encoding(
     SseDeserializer deserializer,
   ) {
@@ -814,13 +756,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  void sse_encode_ad_break(AdBreak self, SseSerializer serializer) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    sse_encode_u_32(self.startMs, serializer);
-    sse_encode_u_32(self.endMs, serializer);
-  }
-
-  @protected
   void sse_encode_bool(bool self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     serializer.buffer.putUint8(self ? 1 : 0);
@@ -864,7 +799,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_opt_list_video_encoding(self.encodings, serializer);
     sse_encode_opt_box_autoadd_u_32(self.durationMs, serializer);
     sse_encode_opt_box_autoadd_u_32(self.listedMs, serializer);
-    sse_encode_opt_list_ad_break(self.adBreaks, serializer);
   }
 
   @protected
@@ -873,15 +807,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_i_32(self.length, serializer);
     for (final item in self) {
       sse_encode_String(item, serializer);
-    }
-  }
-
-  @protected
-  void sse_encode_list_ad_break(List<AdBreak> self, SseSerializer serializer) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    sse_encode_i_32(self.length, serializer);
-    for (final item in self) {
-      sse_encode_ad_break(item, serializer);
     }
   }
 
@@ -988,19 +913,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_bool(self != null, serializer);
     if (self != null) {
       sse_encode_list_String(self, serializer);
-    }
-  }
-
-  @protected
-  void sse_encode_opt_list_ad_break(
-    List<AdBreak>? self,
-    SseSerializer serializer,
-  ) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-
-    sse_encode_bool(self != null, serializer);
-    if (self != null) {
-      sse_encode_list_ad_break(self, serializer);
     }
   }
 

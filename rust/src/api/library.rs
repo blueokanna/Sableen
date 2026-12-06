@@ -10,12 +10,6 @@ const HISTORY_LIMIT: usize = 512;
 const WATCH_PRIOR_MS: f64 = 60_000.0;
 
 #[derive(Clone, Debug, NsonDeserialize)]
-pub struct AdBreak {
-    pub start_ms: u32,
-    pub end_ms: u32,
-}
-
-#[derive(Clone, Debug, NsonDeserialize)]
 pub struct VideoEncoding {
     pub width: u32,
     pub height: u32,
@@ -38,7 +32,6 @@ pub struct Episode {
     pub duration_ms: Option<u32>,
     #[serde(rename = "listedMs")]
     pub listed_ms: Option<u32>,
-    pub ad_breaks: Option<Vec<AdBreak>>,
 }
 
 #[derive(Clone, Debug, NsonDeserialize)]
@@ -176,7 +169,6 @@ pub fn parse_catalog(bytes: Vec<u8>) -> Result<Vec<Drama>, String> {
         }
         let series_page = format!("https://hongguoduanju.com/player/{}", drama.id);
         for ep in &drama.episodes {
-            let breaks = ep.ad_breaks.as_deref().unwrap_or_default();
             if !valid_text(&ep.id, 96)
                 || !episodes.insert(&ep.id)
                 || published.as_ref().is_some_and(|ids| !ids.contains(&ep.id))
@@ -201,13 +193,6 @@ pub fn parse_catalog(bytes: Vec<u8>) -> Result<Vec<Drama>, String> {
                     !valid_address(page)
                         || (page != &series_page && page != &format!("{series_page}/{}", ep.id))
                 })
-                || breaks.len() > 64
-                || breaks.iter().any(|b| {
-                    b.start_ms >= b.end_ms || ep.duration_ms.is_some_and(|end| b.end_ms > end)
-                })
-                || breaks
-                    .windows(2)
-                    .any(|pair| pair[0].end_ms >= pair[1].start_ms)
             {
                 return Err("episode".into());
             }

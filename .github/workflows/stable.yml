@@ -26,11 +26,26 @@ jobs:
       - id: version
         run: |
           python3 - <<'PY'
-          import os, pathlib, re, tomllib
-          value = re.search(r'^version: (\d+\.\d+\.\d+)\+(\d+)$', pathlib.Path('pubspec.yaml').read_text(), re.M)
-          assert value[1] == tomllib.loads(pathlib.Path('rust/Cargo.toml').read_text())['package']['version']
-          with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
-              print('version=' + value[1], file=out)
+          import os, re, tomllib
+          from pathlib import Path
+
+          app = re.search(r'^version: (\d+\.\d+\.\d+)\+([1-9]\d*)$', Path('pubspec.yaml').read_text(encoding='utf-8'), re.M)
+          if not app:
+              raise SystemExit('Expected a Flutter version and positive build number')
+          rust = tomllib.loads(Path('rust/Cargo.toml').read_text(encoding='utf-8'))['package']['version']
+          paths = {
+              'rust_builder/pubspec.yaml': r'^version: (\d+\.\d+\.\d+)$',
+              'rust_builder/ios/rust_lib_sableen.podspec': r"^\s*s\.version\s*=\s*'(\d+\.\d+\.\d+)'$",
+              'rust_builder/macos/rust_lib_sableen.podspec': r"^\s*s\.version\s*=\s*'(\d+\.\d+\.\d+)'$",
+          }
+          if app[1] != rust:
+              raise SystemExit(f'App {app[1]} and Rust crate {rust} disagree')
+          for path, pattern in paths.items():
+              version = re.search(pattern, Path(path).read_text(encoding='utf-8'), re.M)
+              if not version or version[1] != app[1]:
+                  raise SystemExit(f'{path} must declare {app[1]}')
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as out:
+              print(f'version={app[1]}', file=out)
           PY
       - name: Check Rust formatting, lints and tests
         run: |
@@ -60,8 +75,6 @@ jobs:
         with: {persist-credentials: false}
       - uses: ./.github/actions/setup
       - run: flutter build windows --release --no-pub
-      - name: Test real playback, seeking and resume
-        run: flutter test --no-pub integration_test/playback_test.dart -d windows
       - name: Install and launch the release package
         shell: pwsh
         run: |
@@ -88,6 +101,8 @@ jobs:
             }
             if ($app.MainWindowHandle -eq 0 -or !$app.Responding) { throw 'No responsive application window' }
           } finally { if (!$app.HasExited) { $app.Kill() } }
+      - name: Test real playback, seeking and resume
+        run: flutter test --no-pub integration_test/playback_test.dart -d windows
       - uses: ./.github/actions/artifact
         with: {file: Sableen-windows-x64-setup.exe}
 
@@ -121,10 +136,10 @@ jobs:
           sudo apt-get install -y libgtk-3-dev libmpv-dev libepoxy-dev xvfb xdotool mesa-utils openbox pulseaudio
       - uses: ./.github/actions/setup
       - run: flutter build linux --release --no-pub
+      - run: bash tool/ci/linux-package.sh
       - run: |
           pulseaudio --start --exit-idle-time=-1
           xvfb-run -a bash -euc 'openbox & flutter test --no-pub integration_test/playback_test.dart -d linux'
-      - run: bash tool/ci/linux-package.sh
       - uses: ./.github/actions/artifact
         with: {file: Sableen-ubuntu24-amd64.deb}
 
@@ -171,7 +186,10 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with: {persist-credentials: false}
       - uses: ./.github/actions/setup
-      - run: flutter build apk --release --no-pub
+      - name: Build Android release with the release plugin registrant
+        run: |
+          flutter build apk --release
+          git diff --exit-code -- pubspec.lock rust/Cargo.lock
       - name: Prepare universal APK
         run: |
           mkdir dist

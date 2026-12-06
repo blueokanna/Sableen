@@ -57,6 +57,19 @@ async function checkEpisodeTransition(browser, url, drama, renditions) {
     await element.evaluate(v => { v.currentTime = v.duration - .5; });
     await page.waitForFunction(({element, expected}) => element.isConnected && element.currentSrc.endsWith('/' + expected) &&
       !element.paused && element.videoWidth > 0 && element.currentTime > .25, {element, expected: filename(episodes[index + 1])});
+    const {width, height} = await page.evaluate(() => ({width: innerWidth, height: innerHeight}));
+    await page.mouse.move(width / 2, height * .35);
+    await page.mouse.down();
+    await page.mouse.move(width / 2, height * .65, {steps: 8});
+    await page.mouse.up();
+    await page.waitForFunction(({element, original}) => element.isConnected && element.currentSrc === original &&
+      !element.paused && element.currentTime > .25, {element, original});
+    await page.mouse.move(width / 2, height * .65);
+    await page.mouse.down();
+    await page.mouse.move(width / 2, height * .35, {steps: 8});
+    await page.mouse.up();
+    await page.waitForFunction(({element, expected}) => element.isConnected && element.currentSrc.endsWith('/' + expected) &&
+      !element.paused && element.videoWidth > 0 && element.currentTime > .25, {element, expected: filename(episodes[index + 1])});
     await page.mouse.move(80, 75);
     await page.getByRole('button', {name: '选集'}).press('Enter');
     if (index % 15 === 14) {
@@ -87,23 +100,25 @@ async function test() {
     const renditions = JSON.parse(fs.readFileSync(path.join(root, 'assets/assets/renditions/index.json'), 'utf8'));
     const charts = [['红果短剧', 'hongguo'], ['红果漫剧', 'comic']].map(([label, file]) =>
       [label, JSON.parse(fs.readFileSync(path.join(root, 'assets/assets/catalogs', file + '.json'), 'utf8')).dramas[0]]);
+    const cards = charts.map(([, drama]) => page.getByRole('button', {name: drama.title, exact: false}).first());
+    await Promise.all(cards.map(card => card.waitFor()));
+    const firstRow = await Promise.all(cards.map(card => card.boundingBox()));
+    assert(firstRow.every(box => box && box.y >= 0 && box.y + box.height < 780));
+    assert(Math.abs(firstRow[0].y - firstRow[1].y) < 2 && firstRow[0].x < firstRow[1].x);
+    assert.deepEqual(errors, []);
     const titles = charts.map(([label, drama]) => {
       const episode = fullEpisodes(drama).find(Boolean);
       assert(episode, `No full episode for playback verification of ${drama.title}`);
       return [label, drama.title, episode, drama.episode_count, drama.published_ids.indexOf(episode.id)];
     });
     await checkEpisodeTransition(browser, page.url(), charts[0][1], renditions);
-    for (const [, title] of titles) await page.getByRole('button', { name: new RegExp(title) }).first().waitFor();
-    const firstRow = await Promise.all(titles.map(([, title]) => page.getByRole('button', { name: new RegExp(title) }).first().boundingBox()));
-    assert(firstRow.every(box => box && box.y >= 0 && box.y + box.height < 780));
-    assert(Math.abs(firstRow[0].y - firstRow[1].y) < 2 && firstRow[0].x < firstRow[1].x);
     await page.getByRole('button', { name: '切换为单列' }).press('Enter');
     await page.getByRole('button', { name: '切换为双列' }).press('Enter');
     const savedSizes = new Map();
     for (const [publisher, title, episode, total, index] of titles) {
       console.log('Testing', publisher, title);
       await page.getByRole('checkbox', { name: publisher }).press('Space');
-      await page.getByRole('button', { name: new RegExp(title) }).first().press('Enter');
+      await page.getByRole('button', {name: title, exact: false}).first().press('Enter');
       await page.waitForFunction(() => {
         const video = document.querySelector('video');
         return video?.currentTime >= 1 && video.videoWidth > 0;
@@ -135,7 +150,7 @@ async function test() {
         await page.waitForFunction(() => { const v = document.querySelector('video'); return v?.currentTime >= v?.duration * .5; });
         await page.mouse.move(60, 60);
         await page.getByRole('button', { name: '返回', exact: true }).first().evaluate(el => el.click());
-        await page.getByRole('button', { name: new RegExp(title) }).first().press('Enter');
+        await page.getByRole('button', {name: title, exact: false}).first().press('Enter');
         await page.waitForFunction(() => { const v = document.querySelector('video'); return v?.currentTime >= v?.duration * .45; }, null, { timeout: 4500 });
       }
       if (episode.encodings?.length > 1) {
@@ -176,7 +191,7 @@ async function test() {
     await page.reload();
     await page.locator('flt-semantics-placeholder').dispatchEvent('click');
     await page.getByRole('tab', { name: '历史纪录' }).press('Enter');
-    for (const [, title] of titles) await page.getByRole('button', { name: new RegExp(title) }).first().waitFor();
+    for (const [, title] of titles) await page.getByRole('button', {name: title, exact: false}).first().waitFor();
     await page.getByRole('tab', { name: '下载' }).press('Enter');
     disconnected = true;
     await page.context().setOffline(true);
@@ -187,7 +202,7 @@ async function test() {
     await offlinePage.locator('flt-semantics-placeholder').dispatchEvent('click');
     await offlinePage.getByRole('tab', { name: '下载' }).press('Enter');
     for (const [, title] of titles) {
-      await offlinePage.getByRole('button', { name: new RegExp(title) }).first().press('Enter');
+      await offlinePage.getByRole('button', {name: title, exact: false}).first().press('Enter');
       await offlinePage.waitForFunction(() => {
         const v = document.querySelector('video');
         return v?.currentSrc.startsWith('blob:') && v.videoWidth > 0 && v.currentTime > .5;

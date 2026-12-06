@@ -65,32 +65,10 @@ fn catalog_rejects_ambiguous_ids_and_non_https() {
     );
     assert!(parse_catalog(linked("https://hongguoduanju.com/player/s/other")).is_err());
     assert!(parse_catalog(input(&format!("{drama},{drama}"))).is_err());
-    let marked = |ranges: &str| {
-        input(&drama.replace("\"url\":", &format!("\"ad_breaks\":{ranges},\"url\":")))
-    };
-    let ranges = r#"[{"start_ms":0,"end_ms":50}]"#;
-    assert!(parse_catalog(marked(ranges)).is_ok());
-    let measured = |ms: u32| {
-        input(&drama.replace(
-            "\"url\":",
-            &format!("\"durationMs\":{ms},\"ad_breaks\":{ranges},\"url\":"),
-        ))
-    };
+    let measured =
+        |ms: u32| input(&drama.replace("\"url\":", &format!("\"durationMs\":{ms},\"url\":")));
     assert!(parse_catalog(measured(50)).is_ok());
-    assert!(parse_catalog(measured(49)).is_err());
-    assert!(
-        parse_catalog(input(
-            &drama.replace("\"url\":", "\"durationMs\":0,\"url\":")
-        ))
-        .is_err()
-    );
-    assert!(parse_catalog(marked(r#"[{"start_ms":10,"end_ms":5}]"#)).is_err());
-    assert!(
-        parse_catalog(marked(
-            r#"[{"start_ms":2,"end_ms":8},{"start_ms":5,"end_ms":10}]"#
-        ))
-        .is_err()
-    );
+    assert!(parse_catalog(measured(0)).is_err());
     for url in [
         "file:///etc/test",
         "https://x@example.org/v",

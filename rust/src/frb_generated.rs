@@ -264,18 +264,6 @@ impl SseDecode for String {
     }
 }
 
-impl SseDecode for crate::api::library::AdBreak {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
-        let mut var_startMs = <u32>::sse_decode(deserializer);
-        let mut var_endMs = <u32>::sse_decode(deserializer);
-        return crate::api::library::AdBreak {
-            start_ms: var_startMs,
-            end_ms: var_endMs,
-        };
-    }
-}
-
 impl SseDecode for bool {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -331,8 +319,6 @@ impl SseDecode for crate::api::library::Episode {
             <Option<Vec<crate::api::library::VideoEncoding>>>::sse_decode(deserializer);
         let mut var_durationMs = <Option<u32>>::sse_decode(deserializer);
         let mut var_listedMs = <Option<u32>>::sse_decode(deserializer);
-        let mut var_adBreaks =
-            <Option<Vec<crate::api::library::AdBreak>>>::sse_decode(deserializer);
         return crate::api::library::Episode {
             id: var_id,
             title: var_title,
@@ -344,7 +330,6 @@ impl SseDecode for crate::api::library::Episode {
             encodings: var_encodings,
             duration_ms: var_durationMs,
             listed_ms: var_listedMs,
-            ad_breaks: var_adBreaks,
         };
     }
 }
@@ -356,18 +341,6 @@ impl SseDecode for Vec<String> {
         let mut ans_ = Vec::with_capacity(len_ as usize);
         for idx_ in 0..len_ {
             ans_.push(<String>::sse_decode(deserializer));
-        }
-        return ans_;
-    }
-}
-
-impl SseDecode for Vec<crate::api::library::AdBreak> {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
-        let mut len_ = <i32>::sse_decode(deserializer);
-        let mut ans_ = Vec::with_capacity(len_ as usize);
-        for idx_ in 0..len_ {
-            ans_.push(<crate::api::library::AdBreak>::sse_decode(deserializer));
         }
         return ans_;
     }
@@ -474,19 +447,6 @@ impl SseDecode for Option<Vec<String>> {
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         if (<bool>::sse_decode(deserializer)) {
             return Some(<Vec<String>>::sse_decode(deserializer));
-        } else {
-            return None;
-        }
-    }
-}
-
-impl SseDecode for Option<Vec<crate::api::library::AdBreak>> {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
-        if (<bool>::sse_decode(deserializer)) {
-            return Some(<Vec<crate::api::library::AdBreak>>::sse_decode(
-                deserializer,
-            ));
         } else {
             return None;
         }
@@ -606,24 +566,6 @@ fn pde_ffi_dispatcher_sync_impl(
 // Section: rust2dart
 
 // Codec=Dco (DartCObject based), see doc to use other codecs
-impl flutter_rust_bridge::IntoDart for crate::api::library::AdBreak {
-    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
-        [
-            self.start_ms.into_into_dart().into_dart(),
-            self.end_ms.into_into_dart().into_dart(),
-        ]
-        .into_dart()
-    }
-}
-impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::api::library::AdBreak {}
-impl flutter_rust_bridge::IntoIntoDart<crate::api::library::AdBreak>
-    for crate::api::library::AdBreak
-{
-    fn into_into_dart(self) -> crate::api::library::AdBreak {
-        self
-    }
-}
-// Codec=Dco (DartCObject based), see doc to use other codecs
 impl flutter_rust_bridge::IntoDart for crate::api::library::Candidate {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
@@ -679,7 +621,6 @@ impl flutter_rust_bridge::IntoDart for crate::api::library::Episode {
             self.encodings.into_into_dart().into_dart(),
             self.duration_ms.into_into_dart().into_dart(),
             self.listed_ms.into_into_dart().into_dart(),
-            self.ad_breaks.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -747,14 +688,6 @@ impl SseEncode for String {
     }
 }
 
-impl SseEncode for crate::api::library::AdBreak {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
-        <u32>::sse_encode(self.start_ms, serializer);
-        <u32>::sse_encode(self.end_ms, serializer);
-    }
-}
-
 impl SseEncode for bool {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -796,7 +729,6 @@ impl SseEncode for crate::api::library::Episode {
         <Option<Vec<crate::api::library::VideoEncoding>>>::sse_encode(self.encodings, serializer);
         <Option<u32>>::sse_encode(self.duration_ms, serializer);
         <Option<u32>>::sse_encode(self.listed_ms, serializer);
-        <Option<Vec<crate::api::library::AdBreak>>>::sse_encode(self.ad_breaks, serializer);
     }
 }
 
@@ -806,16 +738,6 @@ impl SseEncode for Vec<String> {
         <i32>::sse_encode(self.len() as _, serializer);
         for item in self {
             <String>::sse_encode(item, serializer);
-        }
-    }
-}
-
-impl SseEncode for Vec<crate::api::library::AdBreak> {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
-        <i32>::sse_encode(self.len() as _, serializer);
-        for item in self {
-            <crate::api::library::AdBreak>::sse_encode(item, serializer);
         }
     }
 }
@@ -906,16 +828,6 @@ impl SseEncode for Option<Vec<String>> {
         <bool>::sse_encode(self.is_some(), serializer);
         if let Some(value) = self {
             <Vec<String>>::sse_encode(value, serializer);
-        }
-    }
-}
-
-impl SseEncode for Option<Vec<crate::api::library::AdBreak>> {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
-        <bool>::sse_encode(self.is_some(), serializer);
-        if let Some(value) = self {
-            <Vec<crate::api::library::AdBreak>>::sse_encode(value, serializer);
         }
     }
 }

@@ -27,9 +27,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   String dco_decode_String(dynamic raw);
 
   @protected
-  AdBreak dco_decode_ad_break(dynamic raw);
-
-  @protected
   bool dco_decode_bool(dynamic raw);
 
   @protected
@@ -46,9 +43,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<String> dco_decode_list_String(dynamic raw);
-
-  @protected
-  List<AdBreak> dco_decode_list_ad_break(dynamic raw);
 
   @protected
   List<Candidate> dco_decode_list_candidate(dynamic raw);
@@ -81,9 +75,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<String>? dco_decode_opt_list_String(dynamic raw);
 
   @protected
-  List<AdBreak>? dco_decode_opt_list_ad_break(dynamic raw);
-
-  @protected
   List<VideoEncoding>? dco_decode_opt_list_video_encoding(dynamic raw);
 
   @protected
@@ -105,9 +96,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   String sse_decode_String(SseDeserializer deserializer);
 
   @protected
-  AdBreak sse_decode_ad_break(SseDeserializer deserializer);
-
-  @protected
   bool sse_decode_bool(SseDeserializer deserializer);
 
   @protected
@@ -124,9 +112,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<String> sse_decode_list_String(SseDeserializer deserializer);
-
-  @protected
-  List<AdBreak> sse_decode_list_ad_break(SseDeserializer deserializer);
 
   @protected
   List<Candidate> sse_decode_list_candidate(SseDeserializer deserializer);
@@ -161,9 +146,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<String>? sse_decode_opt_list_String(SseDeserializer deserializer);
 
   @protected
-  List<AdBreak>? sse_decode_opt_list_ad_break(SseDeserializer deserializer);
-
-  @protected
   List<VideoEncoding>? sse_decode_opt_list_video_encoding(
     SseDeserializer deserializer,
   );
@@ -190,9 +172,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_String(String self, SseSerializer serializer);
 
   @protected
-  void sse_encode_ad_break(AdBreak self, SseSerializer serializer);
-
-  @protected
   void sse_encode_bool(bool self, SseSerializer serializer);
 
   @protected
@@ -209,9 +188,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_list_String(List<String> self, SseSerializer serializer);
-
-  @protected
-  void sse_encode_list_ad_break(List<AdBreak> self, SseSerializer serializer);
 
   @protected
   void sse_encode_list_candidate(
@@ -251,12 +227,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_opt_list_String(List<String>? self, SseSerializer serializer);
-
-  @protected
-  void sse_encode_opt_list_ad_break(
-    List<AdBreak>? self,
-    SseSerializer serializer,
-  );
 
   @protected
   void sse_encode_opt_list_video_encoding(

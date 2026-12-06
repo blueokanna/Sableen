@@ -38,6 +38,11 @@ void main() {
       expect(show.episodes[1].replacesShorterCut(history(10000)), isTrue);
       expect(show.startingIndex(last: history(171000)), 2);
       expect(show.startingIndex(selectedId: '2', last: history(171000)), 1);
+      expect(show.nextEpisodeIndex(1), 2);
+      expect(show.previousEpisodeIndex(2), 1);
+      expect(show.previousEpisodeIndex(1), isNull);
+      expect(show.endsSeasonAt(1), isFalse);
+      expect(show.endsSeasonAt(2), isTrue);
     },
   );
   test(
@@ -74,6 +79,8 @@ void main() {
       expect(show.episodes.map((e) => e.id), ['2', '4']);
       expect(show.publishedIds, ['1', '2', '3', '4', '5']);
       expect(show.nextEpisodeIndex(0), isNull);
+      expect(show.previousEpisodeIndex(1), isNull);
+      expect(show.endsSeasonAt(1), isFalse);
       expect(show.startingIndex(selectedId: '1'), isNull);
       final legacy = Drama(
         id: 'old',
@@ -110,6 +117,7 @@ void main() {
     ).forPlayback({});
     expect(drama.nextEpisodeIndex(0), isNull);
     expect(drama.nextEpisodeIndex(1), isNull);
+    expect(drama.endsSeasonAt(1), isTrue);
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(body: EpisodePicker(drama: drama, current: 1)),

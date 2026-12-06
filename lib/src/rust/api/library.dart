@@ -9,7 +9,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `valid_digest`, `valid_encodings`, `valid_text`, `validate_history`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Catalog`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `decode_compact`, `encode_compact`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `nextdecode_into`, `nextdecode_into`, `nextdecode_into`, `nextdecode_into`, `nextdecode_into`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `decode_compact`, `encode_compact`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `nextdecode_into`, `nextdecode_into`, `nextdecode_into`, `nextdecode_into`
 
 Future<bool> validAddress({required String address}) =>
     RustLib.instance.api.crateApiLibraryValidAddress(address: address);
@@ -32,24 +32,6 @@ Future<List<String>> recommendations({
   entries: entries,
   now: now,
 );
-
-class AdBreak {
-  final int startMs;
-  final int endMs;
-
-  const AdBreak({required this.startMs, required this.endMs});
-
-  @override
-  int get hashCode => startMs.hashCode ^ endMs.hashCode;
-
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is AdBreak &&
-          runtimeType == other.runtimeType &&
-          startMs == other.startMs &&
-          endMs == other.endMs;
-}
 
 class Candidate {
   final String id;
@@ -123,7 +105,6 @@ class Episode {
   final List<VideoEncoding>? encodings;
   final int? durationMs;
   final int? listedMs;
-  final List<AdBreak>? adBreaks;
 
   const Episode({
     required this.id,
@@ -136,7 +117,6 @@ class Episode {
     this.encodings,
     this.durationMs,
     this.listedMs,
-    this.adBreaks,
   });
 
   @override
@@ -150,8 +130,7 @@ class Episode {
       mirrors.hashCode ^
       encodings.hashCode ^
       durationMs.hashCode ^
-      listedMs.hashCode ^
-      adBreaks.hashCode;
+      listedMs.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -167,8 +146,7 @@ class Episode {
           mirrors == other.mirrors &&
           encodings == other.encodings &&
           durationMs == other.durationMs &&
-          listedMs == other.listedMs &&
-          adBreaks == other.adBreaks;
+          listedMs == other.listedMs;
 }
 
 class Progress {
