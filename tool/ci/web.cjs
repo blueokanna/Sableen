@@ -105,15 +105,19 @@ async function test() {
     const firstRow = await Promise.all(cards.map(card => card.boundingBox()));
     assert(firstRow.every(box => box && box.y >= 0 && box.y + box.height < 780));
     assert(Math.abs(firstRow[0].y - firstRow[1].y) < 2 && firstRow[0].x < firstRow[1].x);
+    await page.getByRole('button', { name: '切换为单列' }).press('Enter');
+    await page.getByRole('button', { name: '切换为双列' }).press('Enter');
     assert.deepEqual(errors, []);
+    if (process.env.SABLEEN_VERIFY_PLAYBACK === 'false') {
+      console.log('Web catalog verified. Publisher playback requires successful source verification.');
+      return;
+    }
     const titles = charts.map(([label, drama]) => {
       const episode = fullEpisodes(drama).find(Boolean);
       assert(episode, `No full episode for playback verification of ${drama.title}`);
       return [label, drama.title, episode, drama.episode_count, drama.published_ids.indexOf(episode.id)];
     });
     await checkEpisodeTransition(browser, page.url(), charts[0][1], renditions);
-    await page.getByRole('button', { name: '切换为单列' }).press('Enter');
-    await page.getByRole('button', { name: '切换为双列' }).press('Enter');
     const savedSizes = new Map();
     for (const [publisher, title, episode, total, index] of titles) {
       console.log('Testing', publisher, title);

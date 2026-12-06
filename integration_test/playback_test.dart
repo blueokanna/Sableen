@@ -82,10 +82,6 @@ void main() {
       final unavailable = library.dramas
           .where((d) => d.episodes.isEmpty)
           .firstOrNull;
-      if (unavailable == null) {
-        markTestSkipped('Every bundled series has a full episode');
-        return;
-      }
       await tester.pumpWidget(
         MaterialApp(
           locale: hans,
@@ -95,6 +91,9 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      expect(find.byType(Home), findsOneWidget);
+      expect(library.publishers.values.toSet(), Publisher.values.toSet());
+      if (unavailable == null) return;
       final title = find.text(unavailable.title);
       await tester.scrollUntilVisible(
         title,
@@ -137,6 +136,15 @@ void main() {
   testWidgets('Hongguo video, center tap, visibility, seek and resume', (
     tester,
   ) async {
+    if (!const bool.fromEnvironment(
+      'SABLEEN_VERIFY_PLAYBACK',
+      defaultValue: true,
+    )) {
+      markTestSkipped(
+        'Publisher playback requires successful source verification',
+      );
+      return;
+    }
     final disk = _TestPreferences();
     addTearDown(() => disk.clear(allowList: disk.keys));
     final library = Library(disk);

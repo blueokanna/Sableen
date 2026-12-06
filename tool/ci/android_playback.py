@@ -1,3 +1,4 @@
+import argparse
 import re
 import json
 import os
@@ -113,7 +114,7 @@ def observe_video(aspect, frames):
     raise RuntimeError(f'No advancing publisher frames detected. Minimum RGB difference {best:.1f}, first match {first}')
 
 
-def main(check_offline=False):
+def main(check_offline=False, catalog_only=False):
     downloaded = []
     for label, key in [('红果短剧', 'hongguo'), ('红果漫剧', 'comic')]:
         title = json.loads(Path(f'assets/catalogs/{key}.json').read_text('utf8'))['dramas'][0]
@@ -121,9 +122,13 @@ def main(check_offline=False):
         episode = next((full[item] for item in title['published_ids'] if item in full), None)
         tap(wait_for_node(lambda text: label in text, 60))
         title_node = wait_for_node(lambda text: title['title'] in text, 60)
+        if catalog_only:
+            if episode is None:
+                tap(title_node)
+                wait_for_node(lambda text: '暂无正片' in text, 15)
+                subprocess.run(['adb', 'shell', 'input', 'keyevent', '4'], check=True)
+            continue
         if episode is None:
-            tap(title_node)
-            wait_for_node(lambda text: '暂无正片' in text, 15)
             raise ValueError(f"No full episode for playback verification of {title['title']}")
         aspect, frames = reference_frames(episode)
         tap(title_node)
@@ -165,11 +170,17 @@ def main(check_offline=False):
         finally:
             shell('svc', 'wifi', 'enable')
             shell('svc', 'data', 'enable')
+    if catalog_only:
+        print('Both catalog tabs verified on Android. Publisher playback requires successful source verification.')
 
 
 if __name__ == '__main__':
+    parser = argparse.ArgumentParser()
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--check-offline', action='store_true')
+    mode.add_argument('--catalog-only', action='store_true')
     try:
-        main(check_offline='--check-offline' in sys.argv[1:])
+        main(**vars(parser.parse_args()))
     except Exception:
         try:
             print('Current screen:', [n.get('content-desc') or n.get('text') for n in screen().iter('node')][:60], file=sys.stderr)

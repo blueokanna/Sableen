@@ -65,11 +65,13 @@ jobs:
         run: git diff --exit-code -- pubspec.lock rust/Cargo.lock rust_builder/cargokit/build_tool/pubspec.lock
 
   windows:
-    needs: quality
+    needs: [quality, sources]
+    if: ${{ !cancelled() && needs.quality.result == 'success' }}
     runs-on: windows-2022
     timeout-minutes: 75
     env:
       APP_VERSION: ${{ needs.quality.outputs.version }}
+      SABLEEN_VERIFY_PLAYBACK: ${{ needs.sources.result == 'success' && 'true' || 'false' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with: {persist-credentials: false}
@@ -101,9 +103,10 @@ jobs:
             }
             if ($app.MainWindowHandle -eq 0 -or !$app.Responding) { throw 'No responsive application window' }
           } finally { if (!$app.HasExited) { $app.Kill() } }
-      - name: Test real playback, seeking and resume
-        run: flutter test --no-pub integration_test/playback_test.dart -d windows
+      - name: Test catalog and verified playback
+        run: flutter test --no-pub "--dart-define=SABLEEN_VERIFY_PLAYBACK=$env:SABLEEN_VERIFY_PLAYBACK" integration_test/playback_test.dart -d windows
       - uses: ./.github/actions/artifact
+        if: needs.sources.result == 'success'
         with: {file: Sableen-windows-x64-setup.exe}
 
   sources:
@@ -123,11 +126,13 @@ jobs:
           path: source-measurements.json
 
   linux:
-    needs: quality
+    needs: [quality, sources]
+    if: ${{ !cancelled() && needs.quality.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 65
     env:
       APP_VERSION: ${{ needs.quality.outputs.version }}
+      SABLEEN_VERIFY_PLAYBACK: ${{ needs.sources.result == 'success' && 'true' || 'false' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with: {persist-credentials: false}
@@ -137,14 +142,19 @@ jobs:
       - uses: ./.github/actions/setup
       - run: flutter build linux --release --no-pub
       - run: bash tool/ci/linux-package.sh
-      - run: |
+      - name: Test catalog and verified playback
+        run: |
           pulseaudio --start --exit-idle-time=-1
-          xvfb-run -a bash -euc 'openbox & flutter test --no-pub integration_test/playback_test.dart -d linux'
+          xvfb-run -a bash -euc 'openbox & flutter test --no-pub "--dart-define=SABLEEN_VERIFY_PLAYBACK=$SABLEEN_VERIFY_PLAYBACK" integration_test/playback_test.dart -d linux'
       - uses: ./.github/actions/artifact
+        if: needs.sources.result == 'success'
         with: {file: Sableen-ubuntu24-amd64.deb}
 
   apple:
-    needs: quality
+    needs: [quality, sources]
+    if: ${{ !cancelled() && needs.quality.result == 'success' }}
+    env:
+      SABLEEN_VERIFY_PLAYBACK: ${{ needs.sources.result == 'success' && 'true' || 'false' }}
     strategy:
       fail-fast: false
       matrix:
@@ -161,25 +171,28 @@ jobs:
           flutter build macos --release --no-pub
           assets=$(find build/macos/Build/Products/Release -name flutter_assets -type d -print -quit)
           python3 tool/ci/verify_assets.py "$assets"
-      - name: Test macOS playback
+      - name: Test macOS catalog and verified playback
         if: matrix.platform == 'macos'
-        run: flutter test --no-pub integration_test/playback_test.dart -d macos
+        run: flutter test --no-pub "--dart-define=SABLEEN_VERIFY_PLAYBACK=$SABLEEN_VERIFY_PLAYBACK" integration_test/playback_test.dart -d macos
       - name: Build unsigned iOS release and verify bundled assets
         if: matrix.platform == 'ios'
         run: |
           flutter build ios --release --no-pub --no-codesign
           assets=$(find build/ios/iphoneos/Runner.app -name flutter_assets -type d -print -quit)
           python3 tool/ci/verify_assets.py "$assets"
-      - name: Test iOS simulator playback
+      - name: Test iOS simulator catalog and verified playback
         if: matrix.platform == 'ios'
         run: |
           id=$(xcrun simctl list devices available -j | python3 -c "import json,sys; print(next(d['udid'] for k, ds in reversed(sorted(json.load(sys.stdin)['devices'].items())) if 'iOS' in k for d in ds if d['name'].startswith('iPhone')))")
           xcrun simctl boot "$id"
           xcrun simctl bootstatus "$id" -b
-          flutter test --no-pub integration_test/playback_test.dart -d "$id"
+          flutter test --no-pub "--dart-define=SABLEEN_VERIFY_PLAYBACK=$SABLEEN_VERIFY_PLAYBACK" integration_test/playback_test.dart -d "$id"
 
   android:
-    needs: quality
+    needs: [quality, sources]
+    if: ${{ !cancelled() && needs.quality.result == 'success' }}
+    env:
+      SABLEEN_VERIFY_PLAYBACK: ${{ needs.sources.result == 'success' && 'true' || 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -196,7 +209,7 @@ jobs:
           cp build/app/outputs/flutter-apk/app-release.apk dist/Sableen-android-universal.apk
           python3 tool/ci/verify_assets.py dist/Sableen-android-universal.apk
       - name: Sign and verify the distribution APK
-        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        if: needs.sources.result == 'success' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_RELEASE_KEYSTORE }}
           KEY_PASSWORD: ${{ secrets.ANDROID_RELEASE_PASSWORD }}
@@ -238,11 +251,14 @@ jobs:
           if-no-files-found: ignore
           retention-days: 2
       - uses: ./.github/actions/artifact
-        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        if: needs.sources.result == 'success' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         with: {file: Sableen-android-universal.apk}
 
   web:
-    needs: quality
+    needs: [quality, sources]
+    if: ${{ !cancelled() && needs.quality.result == 'success' }}
+    env:
+      SABLEEN_VERIFY_PLAYBACK: ${{ needs.sources.result == 'success' && 'true' || 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     steps:
@@ -258,7 +274,9 @@ jobs:
           flutter build web --release --no-pub --no-web-resources-cdn
           cmp web/pkg/rust_lib_sableen_bg.wasm build/web/pkg/rust_lib_sableen_bg.wasm
           python3 tool/ci/verify_assets.py build/web/assets
-          python3 tool/stage_web_media.py build/web
+      - name: Stage verified episode files and offline resources
+        if: needs.sources.result == 'success'
+        run: python3 tool/stage_web_media.py build/web
       - name: Test the distribution archive in Chrome
         run: |
           mkdir dist
@@ -267,10 +285,11 @@ jobs:
           npm ci --prefix tool/ci --ignore-scripts
           node tool/ci/web.cjs "$RUNNER_TEMP/web-under-test"
       - uses: ./.github/actions/artifact
+        if: needs.sources.result == 'success'
         with: {file: Sableen-web.zip}
 
   packages:
-    needs: [windows, linux, android, web]
+    needs: [sources, windows, linux, android, web]
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 10

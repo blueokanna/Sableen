@@ -20,7 +20,7 @@ Native downloads follow system proxy settings and process up to two episodes con
 
 ## Build and verification
 
-The release version is `1.0.2`. Flutter uses build number `3`. The Rust core, Flutter FFI plugin and Apple pods all use `1.0.2`. CI pins Flutter `3.47.9` (Dart `3.13.7`), Rust `1.99.1` and flutter_rust_bridge `2.13.0`. Run these checks from the repository root. Release tooling requires Python 3.11 or newer.
+The release version is `1.0.2`. CI checks version alignment across the Flutter application, Rust core, Flutter FFI plugin and Apple pods. `pubspec.yaml` supplies the build number. CI pins Flutter `3.47.9` (Dart `3.13.7`), Rust `1.99.1` and flutter_rust_bridge `2.13.0`. Run these checks from the repository root. Release tooling requires Python 3.11 or newer.
 
 ```sh
 flutter pub get --enforce-lockfile
@@ -50,6 +50,8 @@ During catalog preparation, FFmpeg with a compatible decoder can convert SDR Byt
 ## Stable releases
 
 Pull requests run verification. For pushes to `main` and manual runs on `main`, publication requires successful quality checks, builds and tests on all six platforms, media verification and digest checks for all four packages. The workflow generates build provenance, compares the draft Release asset digests returned by GitHub with the tested files, and rechecks the `main` commit before publication. [Release workflow](.github/workflows/stable.yml) · [Draft and asset verification](tool/ci/release.py)
+
+When media verification fails, platform jobs still build the app and run installation and catalog checks. Publisher playback tests, distribution signing and package uploads require successful media verification. Actions records the failure in the `source-measurements` artifact.
 
 | Platform | Distribution | Verification |
 | --- | --- | --- |

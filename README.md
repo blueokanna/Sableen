@@ -20,7 +20,7 @@ Sableen 是一个独立维护的跨平台短剧与漫剧客户端。Flutter 负�
 
 ## 构建与验证
 
-发行版本为 `1.0.2`。Flutter 构建号为 `3`，Rust 核心、Flutter FFI 插件及 Apple Pod 均使用 `1.0.2`。CI 固定 Flutter `3.47.9`（Dart `3.13.7`）、Rust `1.99.1` 和 flutter_rust_bridge `2.13.0`。在仓库根目录执行以下质量检查。发布工具需要 Python 3.11 或更高版本。
+发行版本为 `1.0.2`，Flutter 应用、Rust 核心、Flutter FFI 插件及 Apple Pod 的版本由 CI 核对。Flutter 构建号以 `pubspec.yaml` 为准。CI 固定 Flutter `3.47.9`（Dart `3.13.7`）、Rust `1.99.1` 和 flutter_rust_bridge `2.13.0`。在仓库根目录执行以下质量检查。发布工具需要 Python 3.11 或更高版本。
 
 ```sh
 flutter pub get --enforce-lockfile
@@ -50,6 +50,8 @@ python tool/ci/check_streams.py --require-episodes --report source-measurements.
 ## 稳定版发布
 
 拉取请求运行验证。`main` 的推送或手动运行在质量检查、六端构建与测试、片源验收及四个发行包的摘要核对全部成功后，才进入 `publish`。工作流生成构建来源证明，在草稿 Release 中核对 GitHub 返回的附件摘要，并在公开前再次检查 `main` 的提交。[发布工作流](.github/workflows/stable.yml) · [草稿与附件校验](tool/ci/release.py)
+
+片源验收失败时，平台任务继续执行编译、安装和剧单界面检查。真实片源播放测试、发行签名和附件上传等待片源验收通过。失败原因随 `source-measurements` 诊断包保存。
 
 | 平台 | 发行物 | 验证方式 |
 | --- | --- | --- |
