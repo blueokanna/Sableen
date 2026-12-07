@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'design.dart';
 import 'episode_media.dart';
+import 'favorite_button.dart';
 import 'library.dart';
 import 'src/rust/api/library.dart';
 
@@ -100,9 +101,20 @@ class DramaShelf extends StatelessWidget {
                 ),
               ),
             );
-            final poster = MediaQuery.disableAnimationsOf(context)
-                ? cover
-                : Hero(tag: drama.id, child: cover);
+            final poster = Stack(
+              fit: StackFit.expand,
+              children: [
+                if (MediaQuery.disableAnimationsOf(context))
+                  cover
+                else
+                  Hero(tag: drama.id, child: cover),
+                PositionedDirectional(
+                  top: 2,
+                  end: 2,
+                  child: FavoriteButton(library: library, id: drama.id),
+                ),
+              ],
+            );
             final details = Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisAlignment: horizontal

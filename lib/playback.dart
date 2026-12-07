@@ -10,9 +10,11 @@ import 'package:media_kit_video/media_kit_video.dart';
 import 'design.dart';
 import 'episode_media.dart';
 import 'episode_picker.dart';
+import 'favorite_button.dart';
 import 'library.dart';
 import 'offline.dart';
 import 'player_sheet.dart';
+import 'playback_shortcuts.dart';
 import 'playback_window.dart';
 import 'src/rust/api/library.dart';
 import 'video_quality.dart';
@@ -334,14 +336,33 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
     final distance = swipeDistance;
     final velocity = details.primaryVelocity ?? 0;
     swipeDistance = 0;
-    if (opening || choosingNext || seeking || closed || background) return;
     if (distance.abs() < 44 && velocity.abs() < 450) return;
-    final upward = (distance.abs() >= 44 ? distance : velocity) < 0;
-    if (upward) {
+    _stepEpisode((distance.abs() >= 44 ? distance : velocity) < 0 ? 1 : -1);
+  }
+
+  void _stepEpisode(int offset) {
+    if (opening || choosingNext || seeking || closed || background) return;
+    if (offset > 0) {
       unawaited(_advance(manual: true));
     } else if (drama.previousEpisodeIndex(index) case final previous?) {
       unawaited(_open(previous));
     }
+  }
+
+  void _seekBy(int offsetMs) {
+    if (opening ||
+        choosingNext ||
+        seeking ||
+        closed ||
+        background ||
+        completed ||
+        failed ||
+        dragging != null ||
+        player.state.duration <= Duration.zero) {
+      return;
+    }
+    _reveal();
+    unawaited(_seek(player.state.position.inMilliseconds + offsetMs));
   }
 
   int lastTick = 0;
@@ -592,7 +613,7 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
         landscape &&
         !smallWindow &&
         MediaQuery.orientationOf(context) == Orientation.portrait;
-    return RotatedBox(
+    final theater = RotatedBox(
       quarterTurns: rotate ? 1 : 0,
       child: Scaffold(
         backgroundColor: Colors.black,
@@ -686,6 +707,10 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
                                         ),
                                       ),
                                       const Spacer(),
+                                      FavoriteButton(
+                                        library: widget.library,
+                                        id: drama.id,
+                                      ),
                                       downloadButton(
                                         widget.library.dramas,
                                         drama: drama,
@@ -848,6 +873,13 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
           ),
         ),
       ),
+    );
+    return PlaybackShortcuts(
+      enabled: !smallWindow,
+      onToggle: _togglePlaying,
+      onEpisode: _stepEpisode,
+      onSeek: _seekBy,
+      child: theater,
     );
   }
 

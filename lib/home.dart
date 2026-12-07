@@ -29,6 +29,7 @@ class Home extends StatefulWidget {
 class _HomeState extends State<Home> {
   int tab = 0;
   _Filter filter = _Filter.all;
+  bool onlyFavorites = false;
   final search = TextEditingController();
   String query = '';
   Future<List<Drama>>? ranked;
@@ -130,9 +131,12 @@ class _HomeState extends State<Home> {
             filter == _Filter.comic && origin != Publisher.comic) {
           return false;
         }
+        if (onlyFavorites && !library.favorites.value.contains(d.id)) {
+          return false;
+        }
         return query.isEmpty ||
-            d.title.contains(query) ||
-            d.tags.any((tag) => tag.contains(query));
+            d.title.toLowerCase().contains(query) ||
+            d.tags.any((tag) => tag.toLowerCase().contains(query));
       })
       .toList(growable: false);
 
@@ -145,7 +149,7 @@ class _HomeState extends State<Home> {
       controller: search,
       leading: const Icon(Icons.search_rounded),
       hintText: context.zh('搜索剧名或题材', '搜尋劇名或題材'),
-      onChanged: (s) => setState(() => query = s.trim()),
+      onChanged: (s) => setState(() => query = s.trim().toLowerCase()),
     );
     Widget shelf(List<Drama> items) => DramaShelf(
       library: library,
@@ -155,6 +159,8 @@ class _HomeState extends State<Home> {
       onOpen: _watch,
       emptyText: history
           ? context.zh('还没有观看记录', '還沒有觀看紀錄')
+          : onlyFavorites
+          ? context.zh('没有匹配的收藏', '沒有符合的收藏')
           : context.zh('没有匹配的剧目', '沒有符合的劇目'),
     );
     final labels = [
@@ -164,7 +170,9 @@ class _HomeState extends State<Home> {
       context.zh('红果漫剧', '紅果漫劇'),
     ];
     return CustomScrollView(
-      key: PageStorageKey(history ? 'history' : 'catalog-${filter.name}'),
+      key: PageStorageKey(
+        history ? 'history' : 'catalog-${filter.name}-$onlyFavorites',
+      ),
       scrollCacheExtent: const ScrollCacheExtent.pixels(150),
       slivers: [
         SliverPadding(
@@ -273,6 +281,13 @@ class _HomeState extends State<Home> {
                           selected: filter == item,
                           onSelected: (_) => _setFilter(item),
                         ),
+                      FilterChip(
+                        shape: const StadiumBorder(),
+                        label: const Text('收藏'),
+                        selected: onlyFavorites,
+                        onSelected: (selected) =>
+                            setState(() => onlyFavorites = selected),
+                      ),
                     ],
                   ),
                   const SizedBox(height: 14),
@@ -320,6 +335,10 @@ class _HomeState extends State<Home> {
     listenable: widget.preferences,
     builder: (context, _) {
       final page = switch (tab) {
+        0 when onlyFavorites => ListenableBuilder(
+          listenable: library.favorites,
+          builder: (context, _) => _catalog(context, history: false),
+        ),
         0 => _catalog(context, history: false),
         1 => ListenableBuilder(
           listenable: library,

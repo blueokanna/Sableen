@@ -16,6 +16,11 @@ class Library extends ChangeNotifier {
 
   final SharedPreferencesAsync disk;
   static const _historyKey = 'history.v1.builtin.public.v1';
+  static const _favoritesKey = 'favorites.v1';
+  final _favorites = ValueNotifier<Set<String>>(const {});
+  ValueListenable<Set<String>> get favorites => _favorites;
+  Future<void> _favoriteWrites = Future.value();
+  bool _favoritesUnreadable = false;
   final _random = Random();
   List<Drama> dramas = const [];
   List<Progress> history = const [];
@@ -63,6 +68,7 @@ class Library extends ChangeNotifier {
     ];
     publishers = origins;
     posters = covers;
+    await restoreFavorites();
     await _writes;
     try {
       final encoded = await disk.getString(_historyKey);
@@ -81,6 +87,37 @@ class Library extends ChangeNotifier {
     } catch (_) {
       historyDamaged = true;
     }
+  }
+
+  Future<void> _readFavorites() async {
+    final saved = await disk.getString(_favoritesKey);
+    final ids = saved == null ? const [] : jsonDecode(saved);
+    if (ids is! List || ids.any((id) => id is! String || id.isEmpty)) {
+      throw const FormatException('Invalid favorites');
+    }
+    _favorites.value = Set.unmodifiable(ids.cast<String>());
+    _favoritesUnreadable = false;
+  }
+
+  Future<void> restoreFavorites() async {
+    await _favoriteWrites;
+    try {
+      await _readFavorites();
+    } catch (_) {
+      _favoritesUnreadable = true;
+    }
+  }
+
+  Future<void> toggleFavorite(String id) {
+    final write = _favoriteWrites.then((_) async {
+      if (_favoritesUnreadable) await _readFavorites();
+      final next = Set<String>.of(_favorites.value);
+      if (!next.remove(id)) next.add(id);
+      await disk.setString(_favoritesKey, jsonEncode(next.toList()));
+      _favorites.value = Set.unmodifiable(next);
+    });
+    _favoriteWrites = write.then<void>((_) {}, onError: (Object _) {});
+    return write;
   }
 
   Progress? latest(String id, [String? episode]) => history

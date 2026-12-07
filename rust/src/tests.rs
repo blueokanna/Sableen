@@ -16,10 +16,19 @@ fn watch() -> Progress {
 fn history_roundtrip_and_invalid_frames() {
     let p = watch();
     let frame = pack_history(vec![p.clone()]).unwrap();
+    let previous = rustbinary::options()
+        .with_compact_format()
+        .serialize(&vec![p.clone()])
+        .unwrap();
+    assert_eq!(&frame[..4], b"SW01");
+    assert_eq!(&frame[4..], previous.as_slice());
     assert_eq!(unpack_history(frame.clone()).unwrap(), vec![p.clone()]);
     for n in 0..frame.len() {
         assert!(unpack_history(frame[..n].to_vec()).is_err());
     }
+    let mut extended = frame;
+    extended.push(0);
+    assert!(unpack_history(extended).is_err());
     assert!(pack_history(vec![p.clone(), p]).is_err());
 }
 
@@ -69,6 +78,8 @@ fn catalog_rejects_ambiguous_ids_and_non_https() {
         |ms: u32| input(&drama.replace("\"url\":", &format!("\"durationMs\":{ms},\"url\":")));
     assert!(parse_catalog(measured(50)).is_ok());
     assert!(parse_catalog(measured(0)).is_err());
+    let oversized = drama.replace("\"episodes\":", "\"episode_count\":2001,\"episodes\":");
+    assert!(parse_catalog(input(&oversized)).is_err());
     for url in [
         "file:///etc/test",
         "https://x@example.org/v",

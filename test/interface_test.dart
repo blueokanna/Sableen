@@ -1,19 +1,24 @@
 import 'dart:ui' as ui;
 
 import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:sableen/design.dart';
 import 'package:sableen/home.dart';
 import 'package:sableen/library.dart';
+import 'package:sableen/playback_shortcuts.dart';
 import 'package:sableen/preferences.dart';
+import 'package:sableen/src/rust/api/library.dart' show Drama;
 import 'package:sableen/theater_navigation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class _Disk extends Fake implements SharedPreferencesAsync {
   final values = <String, String>{};
+  final writeErrors = <StateError>[];
   @override
   Future<void> setString(String key, String value) async {
+    if (writeErrors.isNotEmpty) throw writeErrors.removeAt(0);
     values[key] = value;
   }
 
@@ -22,6 +27,110 @@ class _Disk extends Fake implements SharedPreferencesAsync {
 }
 
 void main() {
+  test(
+    'Favorite writes preserve order, survive restart and recover from an error',
+    () async {
+      final disk = _Disk();
+      final library = Library(disk);
+      await Future.wait([
+        library.toggleFavorite('short'),
+        library.toggleFavorite('comic'),
+        library.toggleFavorite('short'),
+      ]);
+      expect(library.favorites.value, {'comic'});
+      disk.writeErrors.add(StateError('Storage is unavailable'));
+      await expectLater(library.toggleFavorite('comic'), throwsStateError);
+      expect(library.favorites.value, {'comic'});
+      await library.toggleFavorite('short');
+      final restored = Library(disk);
+      await restored.restoreFavorites();
+      expect(restored.favorites.value, {'comic', 'short'});
+    },
+  );
+
+  testWidgets('Favorites combine with the genre query and publisher filter', (
+    tester,
+  ) async {
+    final disk = _Disk();
+    final library = Library(disk);
+    const drama = Drama(
+      id: 's',
+      title: '第一部剧',
+      tags: ['Adventure'],
+      episodes: [],
+    );
+    const comic = Drama(
+      id: 'c',
+      title: '第一部漫劇',
+      tags: ['Adventure'],
+      episodes: [],
+    );
+    library.dramas = [drama, comic];
+    library.byId = {'s': drama, 'c': comic};
+    library.publishers = {'s': Publisher.hongguo, 'c': Publisher.comic};
+    library.posters = {
+      's': 'assets/brand/sableen.png',
+      'c': 'assets/brand/sableen.png',
+    };
+    await tester.pumpWidget(
+      MaterialApp(
+        locale: hant,
+        supportedLocales: const [hans, hant],
+        localizationsDelegates: GlobalMaterialLocalizations.delegates,
+        home: Home(library: library, preferences: Preferences(disk)),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('收藏劇目').first);
+    await tester.pumpAndSettle();
+    expect(library.favorites.value, {'s'});
+    expect(find.byType(BottomSheet), findsNothing);
+    await tester.tap(find.widgetWithText(FilterChip, '收藏'));
+    await tester.enterText(find.byType(SearchBar), 'ADVENTURE');
+    await tester.pumpAndSettle();
+    expect(find.text(drama.title), findsOneWidget);
+    expect(find.text(comic.title), findsNothing);
+    await tester.tap(find.widgetWithText(ChoiceChip, '紅果漫劇'));
+    await tester.pumpAndSettle();
+    expect(find.text(drama.title), findsNothing);
+    expect(find.text('沒有符合的收藏'), findsOneWidget);
+  });
+
+  testWidgets(
+    'Playback keys distinguish a held key from another episode step',
+    (tester) async {
+      final episodes = <int>[];
+      final seeks = <int>[];
+      var toggles = 0;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: PlaybackShortcuts(
+            onToggle: () => toggles++,
+            onEpisode: episodes.add,
+            onSeek: seeks.add,
+            child: const SizedBox(),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.space);
+      await tester.sendKeyRepeatEvent(LogicalKeyboardKey.space);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.space);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.arrowDown);
+      await tester.sendKeyRepeatEvent(LogicalKeyboardKey.arrowDown);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.arrowDown);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      expect(toggles, 1);
+      expect(episodes, [1, -1]);
+      expect(seeks, [-10000, 10000]);
+    },
+  );
+
   testWidgets('Glass follows the content directly under the bottom bar', (
     tester,
   ) async {

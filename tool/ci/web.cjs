@@ -112,6 +112,20 @@ async function test() {
     assert(Math.abs(firstRow[0].y - firstRow[1].y) < 2 && firstRow[0].x < firstRow[1].x);
     await page.getByRole('button', { name: '切换为单列' }).press('Enter');
     await page.getByRole('button', { name: '切换为双列' }).press('Enter');
+    const favorites = page.getByRole('checkbox', { name: '收藏', exact: true });
+    const addFavorite = page.getByRole('button', { name: '收藏剧目', exact: true }).first();
+    const removeFavorite = page.getByRole('button', { name: '取消收藏', exact: true });
+    await addFavorite.press('Enter');
+    await removeFavorite.waitFor();
+    await page.reload();
+    await page.locator('flt-semantics-placeholder').dispatchEvent('click');
+    await favorites.press('Space');
+    await cards[0].waitFor();
+    await cards[1].waitFor({ state: 'hidden' });
+    await removeFavorite.press('Enter');
+    await page.getByText('没有匹配的收藏', { exact: true }).waitFor();
+    await favorites.press('Space');
+    await Promise.all(cards.map(card => card.waitFor()));
     assert.deepEqual(errors, []);
     if (process.env.SABLEEN_VERIFY_PLAYBACK === 'false') {
       console.log('Web catalog verified. Publisher playback requires successful source verification.');

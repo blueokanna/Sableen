@@ -10,7 +10,9 @@ Sableen is an independently maintained, cross-platform player for Chinese short 
 
 ## Playback and offline storage
 
-The theater supports title and genre search across live-action and animated catalogs. Swipe up or down in fullscreen playback to move to the next or previous episode. Autoplay follows the published sequence and stops at a gap. When the final episode finishes, the player chooses a recommended series with available full episodes and excludes titles already played in the current session. Recommendations start in random order and adapt to actual viewing time, genre and recency as history accumulates.
+Search by title or genre and combine the results with catalog and favorites filters. Save favorites on this device from the shelf or player. Swipe up or down in fullscreen playback to move to the next or previous episode. On a keyboard, use ↑ for the previous episode, ↓ for the next, Space to play or pause, and ← and → to seek by 10 seconds.
+
+Autoplay follows the published sequence and stops at a gap. When the final episode finishes, the player chooses a recommended series with available full episodes and excludes titles already played in the current session. Recommendations start in random order and adapt to actual viewing time, genre and recency as history accumulates.
 
 The player supports speed and rendition selection and resumes from local progress. The app retains up to 512 entries keyed by series and episode ID. “暂无正片” marks episodes awaiting a full file. Hongguo sign-in and cross-device history require an authorized provider integration. Version 1.0.2 supports on-device resume. [Hongguo privacy policy](https://reading.snssdk.com/wap-hongguo/dr-privacy-v3.html) · [Pangle content SDK documentation](https://www.csjplatform.com/en/supportcenter/28549)
 

@@ -6,7 +6,9 @@ use tzcraft::Duration;
 
 const MAX_HISTORY_BYTES: usize = 1 << 20;
 const MAX_CATALOG_BYTES: usize = 64 << 20;
+const MAX_SEASON_EPISODES: usize = 2000;
 const HISTORY_LIMIT: usize = 512;
+const HISTORY_VERSION: [u8; 4] = *b"SW01";
 const WATCH_PRIOR_MS: f64 = 60_000.0;
 
 #[derive(Clone, Debug, NsonDeserialize)]
@@ -170,7 +172,7 @@ pub fn parse_catalog(bytes: Vec<u8>) -> Result<Vec<Drama>, String> {
     if catalog.version != 1 || catalog.dramas.len() > 1000 {
         return Err("catalog".into());
     }
-    let mut ids = HashSet::new();
+    let mut ids = HashSet::with_capacity(catalog.dramas.len());
     for drama in &catalog.dramas {
         if !valid_text(&drama.id, 96)
             || !ids.insert(&drama.id)
@@ -184,12 +186,19 @@ pub fn parse_catalog(bytes: Vec<u8>) -> Result<Vec<Drama>, String> {
                 .any(|(index, tag)| !valid_text(tag, 72) || drama.tags[..index].contains(tag))
             || drama.cover.as_ref().is_some_and(|s| !valid_address(s))
             || drama.episodes.is_empty()
-            || drama.episodes.len() > 2000
-            || drama
-                .episode_count
-                .is_some_and(|total| total < drama.episodes.len() as u32)
+            || drama.episodes.len() > MAX_SEASON_EPISODES
+            || drama.episode_count.is_some_and(|total| {
+                !(drama.episodes.len()..=MAX_SEASON_EPISODES).contains(&(total as usize))
+            })
         {
             return Err("drama".into());
+        }
+        if drama
+            .published_ids
+            .as_ref()
+            .is_some_and(|ids| Some(ids.len() as u32) != drama.episode_count)
+        {
+            return Err("episode list".into());
         }
         let mut episodes = HashSet::with_capacity(drama.episodes.len());
         let published = drama
@@ -197,9 +206,7 @@ pub fn parse_catalog(bytes: Vec<u8>) -> Result<Vec<Drama>, String> {
             .as_ref()
             .map(|ids| ids.iter().collect::<HashSet<_>>());
         if let (Some(ids), Some(unique)) = (&drama.published_ids, &published)
-            && (Some(ids.len() as u32) != drama.episode_count
-                || unique.len() != ids.len()
-                || ids.iter().any(|id| !valid_text(id, 96)))
+            && (unique.len() != ids.len() || ids.iter().any(|id| !valid_text(id, 96)))
         {
             return Err("episode list".into());
         }
@@ -260,32 +267,32 @@ fn validate_history(entries: &[Progress]) -> Result<(), String> {
 
 pub fn pack_history(entries: Vec<Progress>) -> Result<Vec<u8>, String> {
     validate_history(&entries)?;
-    let data = rustbinary::options()
-        .with_limit(MAX_HISTORY_BYTES as u64)
+    let mut frame = rustbinary::options()
+        .with_limit((MAX_HISTORY_BYTES - HISTORY_VERSION.len()) as u64)
         .with_compact_format()
         .serialize(&entries)
         .map_err(|_| "encode")?;
-    let mut frame = b"SW01".to_vec();
-    frame.extend(data);
+    drop(frame.splice(..0, HISTORY_VERSION));
     Ok(frame)
 }
 
 pub fn unpack_history(bytes: Vec<u8>) -> Result<Vec<Progress>, String> {
-    if bytes.len() > MAX_HISTORY_BYTES || !bytes.starts_with(b"SW01") {
+    if bytes.len() > MAX_HISTORY_BYTES {
         return Err("version".into());
     }
+    let frame = bytes.strip_prefix(&HISTORY_VERSION).ok_or("version")?;
     let entries: Vec<Progress> = rustbinary::options()
         .with_limit(MAX_HISTORY_BYTES as u64)
         .with_collection_limit(HISTORY_LIMIT as u64)
         .with_compact_format()
-        .deserialize(&bytes[4..])
+        .deserialize(frame)
         .map_err(|_| "decode")?;
     validate_history(&entries)?;
     Ok(entries)
 }
 
 pub fn recommendations(
-    candidates: Vec<Candidate>,
+    mut candidates: Vec<Candidate>,
     entries: Vec<Progress>,
     now: u32,
 ) -> Vec<String> {
@@ -325,6 +332,6 @@ pub fn recommendations(
     scores.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
     scores
         .into_iter()
-        .map(|(_, i)| candidates[i].id.clone())
+        .map(|(_, i)| std::mem::take(&mut candidates[i].id))
         .collect()
 }
