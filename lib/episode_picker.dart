@@ -5,11 +5,21 @@ import 'package:material_ui/material_ui.dart';
 import 'design.dart';
 import 'src/rust/api/library.dart';
 
+typedef EpisodeChoice = ({Drama season, int index});
+
 class EpisodePicker extends StatefulWidget {
-  const EpisodePicker({super.key, required this.drama, this.current});
+  const EpisodePicker({
+    super.key,
+    required this.drama,
+    this.current,
+    this.seasons = const [],
+    this.selectSeasonFirst = false,
+  });
 
   final Drama drama;
   final int? current;
+  final List<Drama> seasons;
+  final bool selectSeasonFirst;
 
   @override
   State<EpisodePicker> createState() => _EpisodePickerState();
@@ -17,38 +27,49 @@ class EpisodePicker extends StatefulWidget {
 
 class _EpisodePickerState extends State<EpisodePicker> {
   static const pageSize = 15;
-  late final episodes = widget.drama.episodes;
-  late final published =
-      widget.drama.publishedIds ?? episodes.map((e) => e.id).toList();
-  late final files = {for (final (i, e) in episodes.indexed) e.id: i};
-  late int group = widget.current == null
-      ? 0
-      : math.max(0, published.indexOf(episodes[widget.current!].id)) ~/
-            pageSize;
+  late Drama season = widget.drama;
+  List<Episode> get episodes => season.episodes;
+  List<String> get published =>
+      season.publishedIds ?? [for (final episode in episodes) episode.id];
+  int? get current => season.id == widget.drama.id ? widget.current : null;
+  late int group = _currentGroup();
+  late bool choosingSeason =
+      widget.selectSeasonFirst && widget.seasons.length > 1;
   bool choosingGroup = false;
 
-  String range(int i) =>
-      '${i * pageSize + 1}–${math.min((i + 1) * pageSize, published.length)}';
+  int _currentGroup() {
+    final index = current;
+    return index == null
+        ? 0
+        : math.max(0, published.indexOf(episodes[index].id)) ~/ pageSize;
+  }
 
   @override
   Widget build(BuildContext context) {
+    final order = published;
+    final files = {for (final (i, episode) in episodes.indexed) episode.id: i};
     final start = group * pageSize;
+    final selected = current;
+    String range(int i) =>
+        '${i * pageSize + 1}–${math.min((i + 1) * pageSize, order.length)}';
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
         ListTile(
           title: Text(
-            widget.drama.title,
+            choosingSeason ? '系列全季' : season.title,
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
           ),
-          subtitle: Text(
-            [
-              if (widget.drama.episodeCount case final count?) '全 $count 集',
-              '正片 ${episodes.length} 集',
-            ].join(' · '),
-          ),
-          trailing: published.length <= pageSize
+          subtitle: choosingSeason
+              ? null
+              : Text(
+                  [
+                    if (season.episodeCount case final count?) '全 $count 集',
+                    '正片 ${episodes.length} 集',
+                  ].join(' · '),
+                ),
+          trailing: choosingSeason || order.length <= pageSize
               ? null
               : TextButton.icon(
                   onPressed: () =>
@@ -60,8 +81,52 @@ class _EpisodePickerState extends State<EpisodePicker> {
                   label: Text(range(group)),
                 ),
         ),
+        if (widget.seasons.length > 1)
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: Padding(
+              padding: const EdgeInsetsDirectional.only(start: 12),
+              child: TextButton.icon(
+                onPressed: () =>
+                    setState(() => choosingSeason = !choosingSeason),
+                icon: const Icon(Icons.collections_bookmark_outlined),
+                label: Text(
+                  choosingSeason
+                      ? context.zh('返回选集', '返回選集')
+                      : '第 ${season.seasonNumber} 季 · 系列全季',
+                ),
+              ),
+            ),
+          ),
         Flexible(
-          child: choosingGroup
+          child: choosingSeason
+              ? ListView.builder(
+                  key: const ValueKey('seasons'),
+                  shrinkWrap: true,
+                  itemCount: widget.seasons.length,
+                  itemBuilder: (context, index) {
+                    final next = widget.seasons[index];
+                    return ListTile(
+                      selected: next.id == season.id,
+                      leading: Icon(
+                        next.id == season.id
+                            ? Icons.check_rounded
+                            : Icons.video_library_outlined,
+                      ),
+                      title: Text('第 ${next.seasonNumber} 季 · ${next.title}'),
+                      subtitle: Text(
+                        '正片 ${next.episodes.length} / ${next.episodeCount ?? next.episodes.length} 集',
+                      ),
+                      onTap: () => setState(() {
+                        season = next;
+                        group = _currentGroup();
+                        choosingGroup = false;
+                        choosingSeason = false;
+                      }),
+                    );
+                  },
+                )
+              : choosingGroup
               ? GridView.builder(
                   padding: const EdgeInsets.symmetric(
                     horizontal: 16,
@@ -74,7 +139,7 @@ class _EpisodePickerState extends State<EpisodePicker> {
                     mainAxisSpacing: 4,
                   ),
                   shrinkWrap: true,
-                  itemCount: (published.length + pageSize - 1) ~/ pageSize,
+                  itemCount: (order.length + pageSize - 1) ~/ pageSize,
                   itemBuilder: (context, i) => OutlinedButton(
                     onPressed: () => setState(() {
                       group = i;
@@ -84,18 +149,18 @@ class _EpisodePickerState extends State<EpisodePicker> {
                   ),
                 )
               : ListView.builder(
-                  key: ValueKey(group),
+                  key: ValueKey((season.id, group)),
                   shrinkWrap: true,
-                  itemCount: math.min(pageSize, published.length - start),
+                  itemCount: math.min(pageSize, order.length - start),
                   itemBuilder: (context, row) {
-                    final index = files[published[start + row]];
+                    final index = files[order[start + row]];
                     return ListTile(
                       enabled: index != null,
-                      selected: index != null && index == widget.current,
+                      selected: index != null && index == selected,
                       leading: Icon(
                         index == null
                             ? Icons.list_alt_outlined
-                            : index == widget.current
+                            : index == selected
                             ? Icons.play_arrow_rounded
                             : Icons.play_circle_outline,
                       ),
@@ -109,7 +174,10 @@ class _EpisodePickerState extends State<EpisodePicker> {
                           : null,
                       onTap: index == null
                           ? null
-                          : () => Navigator.pop(context, index),
+                          : () => Navigator.pop(context, (
+                              season: season,
+                              index: index,
+                            )),
                     );
                   },
                 ),

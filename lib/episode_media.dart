@@ -12,6 +12,8 @@ extension DramaPlayback on Drama {
       title: title,
       tags: tags,
       cover: cover,
+      seriesGroup: seriesGroup,
+      seasonNumber: seasonNumber,
       episodeCount: episodeCount,
       publishedIds: order,
       episodes: [
@@ -31,6 +33,31 @@ extension DramaPlayback on Drama {
     return ids == null
         ? current == episodes.length - 1
         : ids.lastOrNull == episodes[current].id;
+  }
+
+  bool startsSeasonAt(int current) => publishedIds == null
+      ? current == 0
+      : publishedIds!.firstOrNull == episodes[current].id;
+
+  int? boundaryEpisode({required bool first}) {
+    final order = publishedIds;
+    final id = order == null
+        ? (first ? episodes.firstOrNull : episodes.lastOrNull)?.id
+        : first
+        ? order.firstOrNull
+        : order.lastOrNull;
+    return id == null ? null : startingIndex(selectedId: id);
+  }
+
+  int? adjacentSeasonEpisode(Drama adjacent, int offset) {
+    final number = seasonNumber;
+    if (number == null ||
+        seriesGroup == null ||
+        adjacent.seriesGroup != seriesGroup ||
+        adjacent.seasonNumber != number + offset) {
+      return null;
+    }
+    return adjacent.boundaryEpisode(first: offset > 0);
   }
 
   int? _adjacentEpisodeIndex(int current, int offset) {

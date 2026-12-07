@@ -314,13 +314,27 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
       await _open(next);
       return;
     }
-    if (!completed || !drama.endsSeasonAt(index)) {
+    if (!drama.endsSeasonAt(index)) {
+      if (manual) _reveal();
+      return;
+    }
+    final nextSeason = widget.library.neighboringSeason(drama, 1);
+    if (nextSeason != null) {
+      final first = drama.adjacentSeasonEpisode(nextSeason, 1);
+      if (first != null) await _open(first, series: nextSeason);
+      if (first == null && manual) _reveal();
+      return;
+    }
+    if (!completed) {
       if (manual) _reveal();
       return;
     }
     choosingNext = true;
     try {
-      final series = await widget.library.nextDrama(playedInSession);
+      final series = await widget.library.nextDrama({
+        ...playedInSession,
+        for (final season in widget.library.seasonsFor(drama)) season.id,
+      });
       if (closed || background || !completed || series == null) return;
       final first = series.startingIndex();
       if (first != null) await _open(first, series: series);
@@ -346,6 +360,14 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
       unawaited(_advance(manual: true));
     } else if (drama.previousEpisodeIndex(index) case final previous?) {
       unawaited(_open(previous));
+    } else if (drama.startsSeasonAt(index)) {
+      final earlier = widget.library.neighboringSeason(drama, -1);
+      final last = earlier == null
+          ? null
+          : drama.adjacentSeasonEpisode(earlier, -1);
+      if (earlier != null && last != null) {
+        unawaited(_open(last, series: earlier));
+      }
     }
   }
 
@@ -378,14 +400,20 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
     seeking = true;
     final currentIndex = index;
     target = target.clamp(0, player.state.duration.inMilliseconds);
-    previous = target;
     timeline.value = target;
     _resetEvidence();
     _update();
     try {
       await player.seek(Duration(milliseconds: target));
+      if (!closed && index == currentIndex) {
+        previous = target;
+        _save();
+      }
     } catch (_) {
-      if (!closed && index == currentIndex) failed = true;
+      if (!closed && index == currentIndex) {
+        timeline.value = previous;
+        failed = true;
+      }
     } finally {
       if (!closed) {
         seeking = false;
@@ -613,6 +641,7 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
         landscape &&
         !smallWindow &&
         MediaQuery.orientationOf(context) == Orientation.portrait;
+    final seasons = widget.library.seasonsFor(drama);
     final theater = RotatedBox(
       quarterTurns: rotate ? 1 : 0,
       child: Scaffold(
@@ -711,6 +740,19 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
                                         library: widget.library,
                                         id: drama.id,
                                       ),
+                                      if (seasons.length > 1)
+                                        IconButton.filledTonal(
+                                          tooltip: '系列全季',
+                                          icon: const Icon(
+                                            Icons.collections_bookmark_outlined,
+                                          ),
+                                          onPressed: opening || seeking
+                                              ? null
+                                              : () => _selectEpisode(
+                                                  rotate,
+                                                  selectSeasonFirst: true,
+                                                ),
+                                        ),
                                       downloadButton(
                                         widget.library.dramas,
                                         drama: drama,
@@ -883,20 +925,29 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
     );
   }
 
-  Future<void> _selectEpisode(bool rotated) async {
+  Future<void> _selectEpisode(
+    bool rotated, {
+    bool selectSeasonFirst = false,
+  }) async {
     final series = drama;
-    final selected = await showPlayerSheet<int>(
+    final picked = await showPlayerSheet<EpisodeChoice>(
       context: context,
       rotated: rotated,
-      builder: (_) => EpisodePicker(drama: series, current: index),
+      sidePanel: true,
+      builder: (_) => EpisodePicker(
+        drama: series,
+        current: index,
+        seasons: widget.library.seasonsFor(series),
+        selectSeasonFirst: selectSeasonFirst,
+      ),
     );
     if (!closed &&
         !opening &&
         !choosingNext &&
         drama == series &&
-        selected != null &&
-        selected != index) {
-      await _open(selected);
+        picked != null &&
+        (picked.season.id != drama.id || picked.index != index)) {
+      await _open(picked.index, series: picked.season);
     }
   }
 

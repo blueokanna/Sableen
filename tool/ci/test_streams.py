@@ -6,14 +6,34 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from refresh_catalogs import (HONGGUO, Publication, canonical_public_page, media_snapshot, playable_encodings,
-                              public_encodings, published_rank, published_series, published_video, quality_files)
+from refresh_catalogs import (HONGGUO, Publication, SeasonIdentity, apply_season_order, canonical_public_page,
+                              media_snapshot, playable_encodings, public_encodings, published_rank, published_series,
+                              published_video, quality_files, season_identity)
 from check_streams import (EPISODES_PER_SHARD, complete_series, probe_url, require_full_inventory, verification_plan,
                            verify_catalogs)
 from source_http import fetch_https
 
 
 class PublicEpisodeTests(unittest.TestCase):
+    def test_season_order_requires_agreement_between_the_public_group_and_sequel(self):
+        detail = f'{HONGGUO}/detail?series_id=22'
+        group = f'{HONGGUO}/#series-group-11'
+        season = {'@type': 'TVSeason', '@id': detail + '#season', 'name': '故事第二季', 'partOfSeries': {'@id': group}}
+        parent = {'@type': 'TVSeries', '@id': group, 'containsSeason': [{'@id': season['@id']}]}
+        doc = Publication('<script type="application/ld+json">' + json.dumps([season, parent]) + '</script>')
+        doc.series_detail = {'first_visible_time': '200000', 'series_name': season['name'],
+                             'season_info': {'series_group_id': '11'}}
+        sequel = season_identity(doc, detail, season)
+        self.assertEqual(sequel, SeasonIdentity('11', '故事第二季', '故事', 2, 200000))
+        first = SeasonIdentity('11', '故事', '故事', None, 100000)
+        rows = [{'id': '22'}, {'id': '21'}]
+        apply_season_order(rows, {'21': first, '22': sequel})
+        self.assertEqual([row['season_number'] for row in rows], [2, 1])
+        apply_season_order(rows, {'21': SeasonIdentity('11', '另一部', '另一部', None, 100000), '22': sequel})
+        self.assertNotIn('season_number', rows[1])
+        doc.series_detail['season_info']['series_group_id'] = '12'
+        self.assertIsNone(season_identity(doc, detail, season))
+
     def test_public_page_url_normalizes_verified_routes(self):
         detail = f'{HONGGUO}/detail?series_id=11'
         page = f'{HONGGUO}/player/11/v1_firstEpisode'

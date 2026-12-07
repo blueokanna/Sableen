@@ -7,7 +7,7 @@ import '../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `valid_digest`, `valid_encodings`, `valid_text`, `validate_history`
+// These functions are ignored because they are not marked as `pub`: `public_dns_name`, `public_ipv4`, `valid_digest`, `valid_encodings`, `valid_text`, `validate_history`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Catalog`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `decode_compact`, `encode_compact`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `nextdecode_into`, `nextdecode_into`, `nextdecode_into`, `nextdecode_into`
 
@@ -56,6 +56,8 @@ class Drama {
   final String title;
   final List<String> tags;
   final String? cover;
+  final String? seriesGroup;
+  final int? seasonNumber;
   final int? episodeCount;
   final List<String>? publishedIds;
   final List<Episode> episodes;
@@ -65,6 +67,8 @@ class Drama {
     required this.title,
     required this.tags,
     this.cover,
+    this.seriesGroup,
+    this.seasonNumber,
     this.episodeCount,
     this.publishedIds,
     required this.episodes,
@@ -76,6 +80,8 @@ class Drama {
       title.hashCode ^
       tags.hashCode ^
       cover.hashCode ^
+      seriesGroup.hashCode ^
+      seasonNumber.hashCode ^
       episodeCount.hashCode ^
       publishedIds.hashCode ^
       episodes.hashCode;
@@ -89,6 +95,8 @@ class Drama {
           title == other.title &&
           tags == other.tags &&
           cover == other.cover &&
+          seriesGroup == other.seriesGroup &&
+          seasonNumber == other.seasonNumber &&
           episodeCount == other.episodeCount &&
           publishedIds == other.publishedIds &&
           episodes == other.episodes;

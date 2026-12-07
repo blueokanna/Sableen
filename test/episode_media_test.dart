@@ -2,9 +2,96 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:sableen/episode_media.dart';
 import 'package:sableen/episode_picker.dart';
+import 'package:sableen/player_sheet.dart';
 import 'package:sableen/src/rust/api/library.dart';
 
 void main() {
+  testWidgets(
+    'Season switching preserves published gaps on mobile and desktop',
+    (tester) async {
+      Episode file(int episode) => Episode(
+        id: '$episode',
+        title: '第$episode集',
+        url: 'https://example.org/$episode.mp4',
+        durationMs: 120000,
+        listedMs: 120000,
+        bytes: 1000,
+        sha256: 'a' * 64,
+      );
+      Drama season(int n, List<Episode> episodes) => Drama(
+        id: 's$n',
+        title: '剧集$n',
+        tags: const [],
+        seriesGroup: '99',
+        seasonNumber: n,
+        episodeCount: 2,
+        publishedIds: const ['1', '2'],
+        episodes: episodes,
+      ).forPlayback({});
+      final first = season(1, [file(1), file(2)]);
+      final second = season(2, [file(2)]);
+      final third = season(3, [file(1)]);
+      expect(first.adjacentSeasonEpisode(second, 1), isNull);
+      expect(first.adjacentSeasonEpisode(third, 1), isNull);
+      expect(second.adjacentSeasonEpisode(first, -1), 1);
+      expect(second.adjacentSeasonEpisode(third, 1), 0);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      for (final width in [390.0, 1280.0]) {
+        tester.view.physicalSize = Size(width, 740);
+        EpisodeChoice? choice;
+        await tester.pumpWidget(
+          MaterialApp(
+            key: ValueKey(width),
+            home: Scaffold(
+              body: Builder(
+                builder: (context) => TextButton(
+                  onPressed: () async {
+                    choice = await showPlayerSheet<EpisodeChoice>(
+                      context: context,
+                      rotated: false,
+                      sidePanel: true,
+                      builder: (_) => EpisodePicker(
+                        drama: first,
+                        current: 1,
+                        seasons: [first, second],
+                        selectSeasonFirst: true,
+                      ),
+                    );
+                  },
+                  child: const Text('Open'),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.tap(find.text('Open'));
+        await tester.pumpAndSettle();
+        expect(
+          find.byType(width >= 900 ? Dialog : BottomSheet),
+          findsOneWidget,
+        );
+        if (width >= 900) {
+          expect(
+            tester.getRect(find.byType(EpisodePicker)).left,
+            greaterThan(width / 2),
+          );
+        }
+        await tester.tap(find.text('第 2 季 · 剧集2'));
+        await tester.pumpAndSettle();
+        expect(
+          tester.widget<ListTile>(find.widgetWithText(ListTile, '第1集')).enabled,
+          isFalse,
+        );
+        await tester.tap(find.text('第2集'));
+        await tester.pumpAndSettle();
+        expect(choice?.season.id, second.id);
+        expect(choice?.index, 0);
+      }
+    },
+  );
+
   test(
     'A full episode is preferred to previews and replaces old preview progress',
     () {

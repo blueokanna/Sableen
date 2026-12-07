@@ -131,6 +131,28 @@ class Library extends ChangeNotifier {
       )
       .firstOrNull;
 
+  List<Drama> seasonsFor(Drama drama) {
+    final group = drama.seriesGroup;
+    if (group == null) return [drama];
+    final publisher = publishers[drama.id];
+    return dramas
+        .where(
+          (season) =>
+              season.seriesGroup == group && publishers[season.id] == publisher,
+        )
+        .toList()
+      ..sort((a, b) => a.seasonNumber!.compareTo(b.seasonNumber!));
+  }
+
+  Drama? neighboringSeason(Drama drama, int offset) {
+    final seasons = seasonsFor(drama);
+    final index = seasons.indexWhere((season) => season.id == drama.id);
+    final target = index + offset;
+    return index >= 0 && target >= 0 && target < seasons.length
+        ? seasons[target]
+        : null;
+  }
+
   Future<List<Drama>> ranked() async {
     if (!history.any((entry) => entry.watchedMs > 0)) {
       return List<Drama>.of(dramas)..shuffle(_random);

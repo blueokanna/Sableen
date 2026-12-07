@@ -4,13 +4,29 @@ Future<T?> showPlayerSheet<T>({
   required BuildContext context,
   required WidgetBuilder builder,
   required bool rotated,
+  bool sidePanel = false,
 }) {
-  if (!rotated) {
+  final wide = sidePanel && !rotated && MediaQuery.sizeOf(context).width >= 900;
+  if (!rotated && !wide) {
     return showModalBottomSheet<T>(
       context: context,
       useSafeArea: true,
       showDragHandle: true,
       builder: builder,
+    );
+  }
+  if (wide) {
+    return showDialog<T>(
+      context: context,
+      builder: (context) => Dialog(
+        alignment: AlignmentDirectional.centerEnd,
+        insetPadding: const EdgeInsets.all(16),
+        child: SizedBox(
+          width: 440,
+          height: MediaQuery.sizeOf(context).height * .85,
+          child: builder(context),
+        ),
+      ),
     );
   }
   // The Navigator overlay is outside the locally rotated player on locked phones.

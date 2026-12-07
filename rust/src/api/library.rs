@@ -42,6 +42,8 @@ pub struct Drama {
     pub title: String,
     pub tags: Vec<String>,
     pub cover: Option<String>,
+    pub series_group: Option<String>,
+    pub season_number: Option<u32>,
     pub episode_count: Option<u32>,
     pub published_ids: Option<Vec<String>>,
     pub episodes: Vec<Episode>,
@@ -173,6 +175,7 @@ pub fn parse_catalog(bytes: Vec<u8>) -> Result<Vec<Drama>, String> {
         return Err("catalog".into());
     }
     let mut ids = HashSet::with_capacity(catalog.dramas.len());
+    let mut seasons = HashSet::new();
     for drama in &catalog.dramas {
         if !valid_text(&drama.id, 96)
             || !ids.insert(&drama.id)
@@ -192,6 +195,16 @@ pub fn parse_catalog(bytes: Vec<u8>) -> Result<Vec<Drama>, String> {
             })
         {
             return Err("drama".into());
+        }
+        match (&drama.series_group, drama.season_number) {
+            (None, None) => (),
+            (Some(group), Some(number))
+                if !group.is_empty()
+                    && group.len() <= 20
+                    && group.bytes().all(|byte| byte.is_ascii_digit())
+                    && (1..=9999).contains(&number)
+                    && seasons.insert((group, number)) => {}
+            _ => return Err("season".into()),
         }
         if drama
             .published_ids

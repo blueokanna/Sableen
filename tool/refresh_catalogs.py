@@ -1,5 +1,7 @@
+import argparse
 import concurrent.futures
 from contextlib import contextmanager
+from dataclasses import dataclass
 import hashlib
 import json
 import math
@@ -21,6 +23,9 @@ DETAIL_PAGE = re.compile(rf'{re.escape(HONGGUO)}/detail\?series_id=([0-9]+)')
 PLAYER_PAGE = re.compile(rf'{re.escape(HONGGUO)}/player/([0-9]+)(?:/({PLAYER_KEY}))?')
 RANK_PAGE = re.compile(rf'{re.escape(HONGGUO)}/rank/[a-z0-9-]{{1,80}}')
 PUBLIC_MP4 = re.compile(rf'/video/public/({PLAYER_KEY})/[0-9]+p\.mp4')
+SERIES_GROUP = re.compile(rf'{re.escape(HONGGUO)}/#series-group-([0-9]+)')
+CHINESE_DIGITS = '零一二三四五六七八九'
+SEASON_TITLE = re.compile(r'(.+?)第([1-9][0-9]{0,3}|[一二三四五六七八九]?十[一二三四五六七八九]?|[一二三四五六七八九])[季部]')
 COMPATIBILITY_CODECS = {'bvc2': 'bvc2', 'hev1': 'hevc', 'hvc1': 'hevc', 'av01': 'av1', 'vp09': 'vp9'}
 
 
@@ -271,6 +276,84 @@ def has_full_file(episode):
             and re.fullmatch('[0-9a-f]{64}', episode.get('sha256') or '') is not None)
 
 
+@dataclass(frozen=True)
+class SeasonIdentity:
+    group: str
+    title: str
+    base_title: str
+    number: int | None
+    published_at: int | None
+
+
+def season_identity(doc, detail, season):
+    season_id = detail + '#season'
+    group_id = object_fields(season.get('partOfSeries')).get('@id')
+    group = SERIES_GROUP.fullmatch(group_id) if isinstance(group_id, str) else None
+    if not group or season.get('@id') != season_id:
+        return None
+    router_group = object_fields(doc.series_detail.get('season_info')).get('series_group_id')
+    groups = [node for node in doc.nodes if node.get('@type') == 'TVSeries' and node.get('@id') == group_id]
+    if router_group != group[1] or len(groups) != 1:
+        return None
+    members = groups[0].get('containsSeason')
+    if not isinstance(members, list) or not any(object_fields(member).get('@id') == season_id for member in members):
+        return None
+    title = season.get('name')
+    if not isinstance(title, str) or title != doc.series_detail.get('series_name'):
+        return None
+    base, from_title = title, None
+    if match := SEASON_TITLE.fullmatch(title):
+        base, label = match.groups()
+        if label.isascii():
+            from_title = int(label)
+        elif '十' in label:
+            tens, units = label.split('十')
+            from_title = 10 * CHINESE_DIGITS.index(tens or '一') + CHINESE_DIGITS.index(units or '零')
+        else:
+            from_title = CHINESE_DIGITS.index(label)
+    number = season.get('seasonNumber')
+    if number is not None and (type(number) is not int or not 1 <= number <= 9999
+                               or from_title is not None and number != from_title):
+        raise ValueError(f'Conflicting public season numbers at {detail}')
+    published_at = doc.series_detail.get('first_visible_time')
+    if isinstance(published_at, str) and re.fullmatch(r'[0-9]{1,12}', published_at):
+        published_at = int(published_at)
+    return SeasonIdentity(group[1], title, base, number or from_title,
+                          published_at if type(published_at) is int and published_at > 0 else None)
+
+
+def apply_season_order(dramas, identities):
+    groups = {}
+    for drama in dramas:
+        drama.pop('series_group', None)
+        drama.pop('season_number', None)
+        identity = identities.get(drama['id'])
+        if identity is not None:
+            groups.setdefault(identity.group, []).append((drama, identity))
+
+    def set_number(drama, group, number):
+        drama.update(series_group=group, season_number=number)
+
+    for group, members in groups.items():
+        numbered = {}
+        unnumbered = []
+        for drama, identity in members:
+            if identity.number is None:
+                unnumbered.append((drama, identity))
+                continue
+            if identity.number in numbered:
+                raise ValueError(f'Duplicate season number {identity.number} for public group {group}')
+            numbered[identity.number] = (drama, identity)
+        for number, (drama, _) in numbered.items():
+            set_number(drama, group, number)
+        if 1 not in numbered and 2 in numbered and len(unnumbered) == 1:
+            drama, first = unnumbered[0]
+            _, second = numbered[2]
+            if (first.title == second.base_title and first.title != second.title
+                    and first.published_at and second.published_at and first.published_at < second.published_at):
+                set_number(drama, group, 1)
+
+
 def public_season(detail):
     detail = canonical_public_page(detail)
     match = DETAIL_PAGE.fullmatch(detail or '')
@@ -326,7 +409,8 @@ def public_season(detail):
             number = numbers[key]
             entries.setdefault(number, {'url': link, 'episodeNumber': number, 'publicId': key})
     return {**series, 'episode': [entries[number] for number in sorted(entries)],
-            'listed_count': len(ids), 'numeric_ids': numeric_ids}
+            'listed_count': len(ids), 'numeric_ids': numeric_ids,
+            'season_identity': season_identity(doc, detail, series)}
 
 
 def published_rank(url):
@@ -507,7 +591,8 @@ def hongguo_title(item, feed=None, *, series=None):
     if episodes:
         return {'id': series_id, 'title': series['name'], 'tags': list(dict.fromkeys(tags)) or ['短剧'],
                 'cover': item.get('image'), 'episode_count': series.get('numberOfEpisodes'),
-                'published_ids': series['published_ids'], 'episodes': episodes}
+                'published_ids': series['published_ids'], 'episodes': episodes,
+                '_season_identity': series.get('season_identity')}
     return None
 
 
@@ -564,7 +649,26 @@ def poster(publisher, drama, primary):
     os.replace(tmp.name, target)
 
 
+def refresh_season_metadata():
+    catalogs = {category: json.loads((ROOT / f'{category}.json').read_bytes())['dramas'] for category in RANKS}
+    ids = [drama['id'] for titles in catalogs.values() for drama in titles]
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        seasons = list(pool.map(lambda series: public_season(f'{HONGGUO}/detail?series_id={series}'), ids))
+    if any(season is None for season in seasons):
+        raise ValueError('A catalog title has no verifiable public season metadata')
+    evidence = {series: season['season_identity'] for series, season in zip(ids, seasons)}
+    for titles in catalogs.values():
+        apply_season_order(titles, evidence)
+    for category, titles in catalogs.items():
+        save(category, titles)
+
+
 def main():
+    parser = argparse.ArgumentParser(description='Refresh the bundled Hongguo catalogs')
+    parser.add_argument('--season-metadata', action='store_true', help='Update public series and season metadata only')
+    if parser.parse_args().season_metadata:
+        refresh_season_metadata()
+        return
     covers = set()
     renditions = {}
     prepared = {}
@@ -610,6 +714,7 @@ def main():
                 future.result()
             if not titles or (feed_url and len(titles) != len(items)):
                 raise ValueError(f'Incomplete refresh for {category}')
+            apply_season_order(titles, {drama['id']: drama.pop('_season_identity') for drama in titles})
             prepared[category] = titles
             covers.update(f"{category}-{d['episodes'][0]['id']}.webp" for d in titles)
     folder = ROOT.parent / 'renditions'

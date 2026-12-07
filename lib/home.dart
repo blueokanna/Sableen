@@ -54,12 +54,16 @@ class _HomeState extends State<Home> {
   ]) async {
     if (enteringTheater) return;
     if (drama.episodes.isEmpty) {
-      await showModalBottomSheet<void>(
+      final choice = await showModalBottomSheet<EpisodeChoice>(
         context: context,
         useSafeArea: true,
         showDragHandle: true,
-        builder: (_) => EpisodePicker(drama: drama),
+        builder: (_) =>
+            EpisodePicker(drama: drama, seasons: library.seasonsFor(drama)),
       );
+      if (mounted && choice != null) {
+        await _watch(choice.season, null, choice.season.episodes[choice.index]);
+      }
       return;
     }
     final episode = drama.startingIndex(

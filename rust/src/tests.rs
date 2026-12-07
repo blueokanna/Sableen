@@ -101,6 +101,19 @@ fn catalog_rejects_ambiguous_ids_and_non_https() {
 }
 
 #[test]
+fn catalog_rejects_ambiguous_season_numbers() {
+    let drama = r#"{"id":"1","title":"剧","tags":["A"],"series_group":"9","season_number":1,"episodes":[{"id":"e","title":"一","url":"https://cdn.example.org/v.mp4"}]}"#;
+    let input = |rows: &str| format!(r#"{{"version":1,"dramas":[{rows}]}}"#).into_bytes();
+    let other = drama.replace(r#""id":"1""#, r#""id":"2""#);
+    assert_eq!(
+        parse_catalog(input(drama)).unwrap()[0].season_number,
+        Some(1)
+    );
+    assert!(parse_catalog(input(&format!("{drama},{other}"))).is_err());
+    assert!(parse_catalog(input(&drama.replace(r#""season_number":1,"#, ""))).is_err());
+}
+
+#[test]
 fn catalog_preserves_every_distinct_verified_resolution() {
     let encodings: Vec<_> = (1..=17)
         .map(|i| format!(r#"{{"width":{},"height":{},"url":"https://cdn.example.org/{i}.mp4","bytes":123,"sha256":"{i:064x}"}}"#, i * 32, i * 18))

@@ -357,9 +357,15 @@ def main():
             print(json.dumps(report, indent=2))
             return
         catalogs = read_catalogs()
-        if args.require_episodes or args.plan:
-            require_full_inventory(catalogs)
         feed_url = os.environ.get('SABLEEN_PUBLISHER_FEED')
+        if args.require_episodes or args.plan:
+            try:
+                require_full_inventory(catalogs)
+            except ValueError as error:
+                if not feed_url:
+                    raise ValueError(f'{error}\nSABLEEN_PUBLISHER_FEED is unset. Import the authorized full-episode '
+                                     'manifest before running source verification.') from None
+                raise
         payload = download_feed(feed_url) if feed_url else b''
         feed_hash = hashlib.sha256(payload).hexdigest()
         if args.feed_sha256 and args.feed_sha256 != feed_hash:

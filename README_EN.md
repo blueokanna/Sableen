@@ -12,7 +12,7 @@ Sableen is an independently maintained, cross-platform player for Chinese short 
 
 Search by title or genre and combine the results with catalog and favorites filters. Save favorites on this device from the shelf or player. Swipe up or down in fullscreen playback to move to the next or previous episode. On a keyboard, use ↑ for the previous episode, ↓ for the next, Space to play or pause, and ← and → to seek by 10 seconds.
 
-Autoplay follows the published sequence and stops at a gap. When the final episode finishes, the player chooses a recommended series with available full episodes and excludes titles already played in the current session. Recommendations start in random order and adapt to actual viewing time, genre and recency as history accumulates.
+Autoplay follows the published order. Catalog entries in the same verified series are sorted by season number. Switch seasons from the desktop episode panel or the mobile sheet. Playback can cross adjacent seasons when the outgoing final episode and incoming first episode are available in full. A missing episode or season stops the sequence. After the final season, the player can continue with a recommended title that has full media and has yet to play in the current session. Recommendations start in random order and adapt to actual viewing time, genre and recency as history accumulates.
 
 The player supports speed and rendition selection and resumes from local progress. The app retains up to 512 entries keyed by series and episode ID. “暂无正片” marks episodes awaiting a full file. Hongguo sign-in and cross-device history require an authorized provider integration. Version 1.0.2 supports on-device resume. [Hongguo privacy policy](https://reading.snssdk.com/wap-hongguo/dr-privacy-v3.html) · [Pangle content SDK documentation](https://www.csjplatform.com/en/supportcenter/28549)
 
@@ -46,6 +46,8 @@ python tool/ci/check_streams.py --require-episodes --report source-measurements.
 ```
 
 Use `--probe-url` with HTTPS URLs for the Hongguo home page, rankings, details or players. Detail reports include the declared season count, episode order and public identifiers. Player reports measure the listed files’ duration, dimensions and SHA-256. A reachable player with no listed media reports the verified episode number and an empty `files` array.
+
+Run `python tool/refresh_catalogs.py --season-metadata` to update series membership and season order for the bundled titles. The original title takes the first season position when it shares the official group with an explicitly named second season, matches the sequel’s base title and was published earlier. The command updates the series and season fields.
 
 ```sh
 python tool/ci/check_streams.py --probe-url https://hongguoduanju.com/
