@@ -1,0 +1,100 @@
+# 本地构建、媒体接入与发布
+
+[English](development.en.md) · [项目主页](../README.md)
+
+## 本地构建
+
+CI 固定 Flutter `3.47.9`、Dart `3.13.7`、Rust `1.99.1` 和 flutter_rust_bridge `2.13.0`。发布工具需要 Python 3.11 或更高版本。在仓库根目录恢复 `pubspec.lock` 和 Cargokit 锁定的依赖。Flutter、Rust crate、FFI 插件和 Apple Pod 的发行版本由 CI 核对，应用构建号以 `pubspec.yaml` 为准。[工具链配置](../.github/actions/setup/action.yml)
+
+```sh
+flutter pub get --enforce-lockfile
+dart pub get --directory rust_builder/cargokit/build_tool --enforce-lockfile
+flutter analyze --no-pub
+flutter test --no-pub test
+cargo +1.99.1 fmt --check --manifest-path rust/Cargo.toml
+cargo +1.99.1 clippy --locked --manifest-path rust/Cargo.toml --features web-server --all-targets -- -D warnings
+cargo +1.99.1 test --locked --manifest-path rust/Cargo.toml --features web-server
+python -m unittest discover -s tool/ci -p 'test_*.py'
+```
+
+### Windows x64
+
+安装 Visual Studio 的「使用 C++ 的桌面开发」工作负载与 Inno Setup 6。项目打包脚本从 `build/windows/x64/runner/Release` 收录应用和运行资源。从仓库根目录执行构建，并将 `APP_VERSION` 设置为应用版本、`SABLEEN_VC_REDIST` 设置为含 `vcruntime140_1.dll` 的 x64 Visual C++ CRT 目录。使用 Inno Setup 编译器编译 `tool/ci/windows.iss`，默认产物为 `dist/Sableen-windows-x64-setup.exe`。可通过编译器的输出目录选项指定其他路径。[安装包定义](../tool/ci/windows.iss) · [运行库定位与安装验证](../.github/workflows/stable.yml)
+
+```powershell
+flutter build windows --release --no-pub
+```
+
+### Android
+
+准备 JDK 17、Android SDK Platform 36、CMake 3.22.1、项目指定的 NDK 和 Platform Tools。以下命令生成包含 ARM64、ARMv7 和 x86-64 的通用 APK，并将其覆盖安装到 ADB 已授权的设备上。覆盖安装要求设备上现有应用与 APK 使用相同证书。连接多台设备时，通过 ADB 的 `-s` 选择目标设备。构建时若未配置 `android/key.properties`，Gradle 使用本机调试证书签署 Release 模式 APK。[签名配置](../android/app/build.gradle.kts)
+
+```sh
+flutter build apk --release
+python tool/ci/verify_assets.py build/app/outputs/flutter-apk/app-release.apk
+adb devices -l
+adb install -r build/app/outputs/flutter-apk/app-release.apk
+adb shell am start -W -n com.example.sableen/.MainActivity
+```
+
+## 原生 CENC
+
+在剧单分集及相应加密清晰度记录中配置媒体 HTTPS `url`、字节数 `bytes`、密文 `sha256` 和片方 HTTPS `clearKeyUrl`。Rust 从 `tenc` 读取并去重 KID，向端点提交 `type` 为 `temporary` 的 JSON POST。授权端点需返回 `keys` 数组，元素为 `kty` 等于 `oct` 的 JWK，`kid` 和 `k` 使用无填充 base64url。[剧单验证](../rust/src/api/library.rs) · [授权实现](../rust/src/cenc/license.rs)
+
+原生代理支持非分片 MP4、`cenc` AES-CTR、`stbl` 内联 `senc`、8 或 16 字节 IV，以及整样本和子样本加密。代理根据 `frma` 恢复编码标识，并以等长 `free` 盒替换保护信息和相应辅助表，保留字节偏移。当前内置剧单尚未配置片方授权端点。[MP4 与字节范围实现](../rust/src/cenc/)
+
+Rust 测试覆盖临时授权、范围读取和会话撤销。FFmpeg 音视频摘要比对需要 `ffmpeg` 位于 `PATH`。Windows 集成测试使用仓库的合成加密样片和内存测试密钥，验证解码、切集和会话撤销。[集成测试](../integration_test/playback_test.dart)
+
+```powershell
+$fixture = (Resolve-Path rust/tests/data/cenc-av.mp4).Path
+flutter test --no-pub "--dart-define=SABLEEN_CENC_TEST_FILE=$fixture" --name="Native theater decodes CENC" integration_test/playback_test.dart -d windows
+cargo test --locked --manifest-path rust/Cargo.toml --features web-server -- --include-ignored
+```
+
+## Web 部署
+
+Web 发行目录包含 Flutter 前端、Rust Wasm 以及离线应用外壳。使用 HTTPS、HTTP 字节范围请求和 `application/wasm`，并配置 `Cross-Origin-Opener-Policy: same-origin` 与 `Cross-Origin-Embedder-Policy: credentialless`。在线播放依赖 Service Worker 和支持匿名 CORS 的片源。跨域下载还需要片源公开 `Content-Range` 响应头。[Web 构建工作流](../.github/workflows/stable.yml) · [离线资源打包](../tool/stage_web.py)
+
+本地可通过以下命令提供静态资源、实时榜单和演职员接口。默认监听 `127.0.0.1:8080`，可用 `SABLEEN_LISTEN` 覆盖。生产部署可在应用的同一 HTTPS 站点转发 `/api/discovery` 和 `/api/series/{id}/cast`。可选的 `SABLEEN_MEDIA_DIR` 指向获准分发的媒体目录，服务通过 `/authorized-media/` 提供只读 MP4 与 Range 请求。[Web 服务](../rust/src/bin/web.rs)
+
+```sh
+cargo run --release --locked --manifest-path rust/Cargo.toml --features web-server --bin sableen-web -- build/web
+```
+
+## 片源交付与验收
+
+授权内容清单通过 `SABLEEN_PUBLISHER_FEED` 指向可直接访问的 HTTPS 地址。清单顶层包含整数 `version`（`1`）和 `episodes` 数组。每集记录 `seriesId`、`episodeId`、从 1 开始的 `episodeNumber`、正片时长 `durationMs`，以及包含 HTTPS `url` 和 `sha256` 的 `files` 数组。清单应保留发布顺序和既有 ID，覆盖发布方标注的全季集数。稳定版验收要求每集至少一档 Full HD，并覆盖剧单记录的各档清晰度。供 Web 播放的文件优先交付 H.264，支持 HTTP 206、匿名 CORS 和 `Content-Range` 响应头公开。[清单结构](../tool/publisher_feed.py)
+
+```sh
+python tool/publisher_feed.py inventory publisher-inventory.json
+python tool/publisher_feed.py check
+python tool/refresh_catalogs.py
+python tool/ci/check_streams.py --require-episodes --report source-measurements.json
+```
+
+`check_streams.py` 依赖 curl、FFmpeg 和 ffprobe，核对集序、字节数、SHA-256、时长、分辨率和片尾解码。单剧验收可在库存导出、导入和复核时传入 `--series SERIES_ID`。另可用 `check_flickreels.py --check-catalog` 离线检查原生 HLS 记录，或指定 `--series SERIES_ID --episode NUMBER --report REPORT.json` 实测某一已收录分集。`audit_public.py --report REPORT.json` 记录官方入口、时长、解码数量以及文件各位置 HTTP 206 内容的对照结果。[片源检查器](../tool/ci/check_streams.py) · [HLS 验收](../tool/ci/check_flickreels.py) · [公开入口检查](../tool/ci/audit_public.py)
+
+剧单维护可使用 `--season-metadata` 刷新已核对的系列和季序，使用 `--guest-pages` 更新官网分集入口。对有解码器支持的 SDR ByteVC2 媒体，可以生成 H.264 兼容版本并复核帧数、尺寸和轨道时间。[剧单更新](../tool/refresh_catalogs.py) · [兼容编码转换](../tool/transcode_bytevc2.py)
+
+原生 HLS 回归会检查首集解码、拖动、自动接播以及下载后的完整性。应用使用公开片源时，结果受发行方接口和 CDN 可用性影响。将 `DEVICE` 替换为 `flutter devices` 返回的设备 ID。[播放集成测试](../integration_test/playback_test.dart)
+
+```sh
+flutter test --no-pub --dart-define=SABLEEN_VERIFY_PUBLISHER_STREAM=true --name="Guest plays past ten seconds" integration_test/playback_test.dart -d DEVICE
+```
+
+全库检查加载应用实际使用的剧单，在每个原生发行版本中按集序检查正片。缺集时，测试列出该版本可选正片数和目录总集数并返回失败。在第一条命令中加入 `--dart-define=SABLEEN_VERIFY_LIVE_CATALOG=true`，可以同时核对当天热榜新增的短剧和漫剧。第二条命令重新获取已收录的全部 FlickReels 正片，逐集解码音视频至片尾，核对时长、字节数和 SHA-256。
+
+```sh
+flutter test --no-pub --dart-define=SABLEEN_VERIFY_FULL_CATALOG=true --name="Every catalog episode has a selectable full-length source" integration_test/playback_test.dart -d DEVICE
+python tool/ci/check_flickreels.py --report full-episode-decode.json
+```
+
+要在原生播放器里逐集复测已收录的正片，运行下列命令。它从应用片库选中每一集，核对实际播放时长与视频输出。当前片库的每集都需要连续播放到 12 秒，每集的结果会写入测试日志。
+
+```sh
+flutter test --no-pub --dart-define=SABLEEN_VERIFY_ALL_FULL_MEDIA=true --name="Each available full episode plays in the theater" integration_test/playback_test.dart -d DEVICE
+```
+
+## 稳定版发布
+
+拉取请求运行验证。`main` 的推送或手动触发须通过代码质量、平台构建与测试、片源覆盖和发行物摘要验证，方可发布。片源验收先检查全季覆盖，再按每批最多 200 集执行，并核对同一份授权清单的摘要。预检与分批结果分别见 `source-plan` 和 `source-measurements-*`。正式 Android 签名使用 `ANDROID_RELEASE_KEYSTORE`、`ANDROID_RELEASE_PASSWORD` 和 `ANDROID_RELEASE_CERT_SHA256`，密钥库别名为 `sableen`。稳定版提供 `SHA256SUMS` 和构建来源证明。[发布工作流](../.github/workflows/stable.yml) · [附件验证](../tool/ci/release.py)

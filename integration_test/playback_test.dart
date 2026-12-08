@@ -76,6 +76,108 @@ void main() {
     await initializePlayback();
   });
   tearDownAll(binding.platformDispatcher.clearSemanticsEnabledTestValue);
+  if (const bool.fromEnvironment('SABLEEN_VERIFY_ALL_FULL_MEDIA')) {
+    testWidgets('Each available full episode plays in the theater', (
+      tester,
+    ) async {
+      final disk = _TestPreferences();
+      addTearDown(() => disk.clear(allowList: disk.keys));
+      final library = Library(disk);
+      await library.restore();
+      final failures = <String>[];
+      var checked = 0;
+      for (final title in library.dramas) {
+        for (final edition in library.editionsFor(title)) {
+          for (final record in edition.fullEpisodes) {
+            final number = edition.publishedIds!.indexOf(record.id) + 1;
+            final label = '${edition.id} episode $number (${record.id})';
+            await tester.pumpWidget(
+              MaterialApp(
+                locale: hans,
+                supportedLocales: const [hans, hant],
+                localizationsDelegates: GlobalMaterialLocalizations.delegates,
+                home: Theater(
+                  library: library,
+                  drama: edition,
+                  initial: edition.startingIndex(selectedId: record.id)!,
+                ),
+              ),
+            );
+            final player = tester
+                .widget<Video>(find.byType(Video))
+                .controller
+                .player;
+            final minimumMs = (record.durationMs! * 3 ~/ 4).clamp(1, 12000);
+            final elapsed = Stopwatch()..start();
+            var passed = false;
+            while (elapsed.elapsed < const Duration(seconds: 75)) {
+              await tester.pump(const Duration(milliseconds: 250));
+              if (find.textContaining('播放失败').evaluate().isNotEmpty) break;
+              if (player.state.position.inMilliseconds >= minimumMs &&
+                  (player.state.duration.inMilliseconds - record.durationMs!)
+                          .abs() <=
+                      1000 &&
+                  (player.state.width ?? 0) > 0 &&
+                  await (player.platform as NativePlayer).getProperty(
+                        'vo-configured',
+                      ) ==
+                      'yes') {
+                passed = true;
+                break;
+              }
+            }
+            final result =
+                '$label at ${player.state.position} of ${player.state.duration}';
+            if (!passed) failures.add(result);
+            debugPrint('${passed ? 'PASS' : 'FAIL'} $result');
+            checked++;
+            await tester.pumpWidget(const SizedBox.shrink());
+            await tester.pump();
+            await library.pendingWrites;
+          }
+        }
+      }
+      expect(checked, greaterThan(0));
+      expect(failures, isEmpty, reason: failures.join('\n'));
+    }, timeout: Timeout.none);
+  }
+  if (const bool.fromEnvironment('SABLEEN_VERIFY_FULL_CATALOG')) {
+    testWidgets('Every catalog episode has a selectable full-length source', (
+      _,
+    ) async {
+      final disk = _TestPreferences();
+      addTearDown(() => disk.clear(allowList: disk.keys));
+      final library = Library(disk);
+      await library.restore();
+      final gaps = <String>[];
+      if (const bool.fromEnvironment('SABLEEN_VERIFY_LIVE_CATALOG') &&
+          !await library.refreshCharts()) {
+        gaps.add('Live charts could not be refreshed');
+      }
+      for (final title in library.catalog) {
+        for (final edition in library.editionsFor(title)) {
+          final order = edition.publishedIds!;
+          final total = edition.episodeCount ?? order.length;
+          final playable = order.where((id) {
+            final index = edition.startingIndex(selectedId: id);
+            return index != null && edition.episodes[index].isFullLength;
+          }).length;
+          if (total == 0 || playable < total) {
+            final category = library.publishers[edition.id]!.name;
+            final origin = library.isOnlineTitle(edition.id) ? 'online ' : '';
+            gaps.add(
+              '$origin$category ${edition.title} (${edition.id}): $playable/$total',
+            );
+          }
+        }
+      }
+      expect(
+        gaps,
+        isEmpty,
+        reason: 'Missing full episodes:\n${gaps.join('\n')}',
+      );
+    });
+  }
   const cencFixture = String.fromEnvironment('SABLEEN_CENC_TEST_FILE');
   if (cencFixture.isNotEmpty) {
     testWidgets('Native theater decodes CENC through loopback', (tester) async {
@@ -250,13 +352,13 @@ void main() {
           await player.seek(target);
           await verifyPlayback(1, target.inMilliseconds);
           await verifyPlayback(2, 6000);
+          await tester.pumpWidget(const SizedBox.shrink());
+          await tester.pump();
+          await library.pendingWrites;
           expect(
             library.latest(drama.id, drama.publishedIds![1])?.durationMs,
             closeTo(drama.episodes[1].durationMs!, 1000),
           );
-          await tester.pumpWidget(const SizedBox.shrink());
-          await tester.pump();
-          await library.pendingWrites;
           final directory = await Directory.systemTemp.createTemp(
             'sableen-publisher-download-',
           );

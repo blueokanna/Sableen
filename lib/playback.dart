@@ -129,7 +129,15 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
     player = Player(
       configuration: const PlayerConfiguration(
         bufferSize: 16 * 1024 * 1024,
-        protocolWhitelist: ['http', 'https', 'tcp', 'tls', 'crypto', 'file'],
+        protocolWhitelist: [
+          'http',
+          'https',
+          'httpproxy',
+          'tcp',
+          'tls',
+          'crypto',
+          'file',
+        ],
       ),
     );
     video = VideoController(

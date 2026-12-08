@@ -66,12 +66,25 @@ pub(crate) fn read_publisher_text(
 ) -> Result<String, String> {
     let mut last_error = "no supported system proxy route".into();
     for client in routed_clients(route) {
-        match client
-            .request(url, Method::GET)
-            .header("accept", accept)
-            .header("cache-control", "no-store")
-            .send()
-        {
+        let get = || {
+            client
+                .request(url, Method::GET)
+                .header("accept", accept)
+                .header("cache-control", "no-store")
+                .send()
+        };
+        let response = match get() {
+            Ok(response)
+                if matches!(response.status.as_u16(), 404 | 502 | 503 | 504)
+                    && response.headers.get("retry-after").is_none() =>
+            {
+                drop(response);
+                std::thread::sleep(Duration::from_secs(1));
+                get()
+            }
+            other => other,
+        };
+        match response {
             Ok(response) => return text_body(response, limit),
             Err(error) => last_error = format!("request failed ({:?})", error.kind),
         }
@@ -102,3 +115,38 @@ fn text_body(result: Response<Body>, limit: usize) -> Result<String, String> {
         .map_err(|_| "response UTF-8".into())
 }
 use courierust::courierust_body::Body;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+
+    #[test]
+    fn publisher_recovers_from_a_temporary_404() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/episode-17", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            for status in ["404 Not Found", "200 OK"] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut lines = BufReader::new(&stream).lines();
+                assert_eq!(lines.next().unwrap().unwrap(), "GET /episode-17 HTTP/1.1");
+                for line in lines {
+                    if line.unwrap().is_empty() {
+                        break;
+                    }
+                }
+                write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Length: 4\r\nConnection: close\r\n\r\npage"
+                )
+                .unwrap();
+            }
+        });
+        assert_eq!(
+            read_publisher_text(&url, "text/html", 1024, "DIRECT").unwrap(),
+            "page"
+        );
+        server.join().unwrap();
+    }
+}

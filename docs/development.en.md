@@ -1,0 +1,100 @@
+# Local builds, media integration and releases
+
+[简体中文](development.md) · [Project overview](../README_EN.md)
+
+## Local builds
+
+CI pins Flutter `3.47.9`, Dart `3.13.7`, Rust `1.99.1` and flutter_rust_bridge `2.13.0`. Release tooling requires Python 3.11 or later. Restore the Flutter and Cargokit dependencies from their lockfiles at the repository root. CI checks release version alignment across Flutter, Rust, the FFI plugin and Apple pods. The application build number comes from `pubspec.yaml`. [Toolchain setup](../.github/actions/setup/action.yml)
+
+```sh
+flutter pub get --enforce-lockfile
+dart pub get --directory rust_builder/cargokit/build_tool --enforce-lockfile
+flutter analyze --no-pub
+flutter test --no-pub test
+cargo +1.99.1 fmt --check --manifest-path rust/Cargo.toml
+cargo +1.99.1 clippy --locked --manifest-path rust/Cargo.toml --features web-server --all-targets -- -D warnings
+cargo +1.99.1 test --locked --manifest-path rust/Cargo.toml --features web-server
+python -m unittest discover -s tool/ci -p 'test_*.py'
+```
+
+### Windows x64
+
+Install Visual Studio with the Desktop development with C++ workload and Inno Setup 6. The packaging script includes the application and runtime assets from `build/windows/x64/runner/Release`. Build from the repository root. Set `APP_VERSION` to the application version and `SABLEEN_VC_REDIST` to the x64 Visual C++ CRT directory containing `vcruntime140_1.dll`. Compile `tool/ci/windows.iss` with Inno Setup to produce `dist/Sableen-windows-x64-setup.exe`, or select an output directory using the compiler option. [Installer definition](../tool/ci/windows.iss) · [Runtime discovery and installation checks](../.github/workflows/stable.yml)
+
+```powershell
+flutter build windows --release --no-pub
+```
+
+### Android
+
+Install JDK 17, Android SDK Platform 36, CMake 3.22.1, the project’s NDK and Platform Tools. These commands produce a universal ARM64, ARMv7 and x86-64 APK and update an ADB-authorized device. An in-place update requires the same signing certificate as the installed copy. With multiple devices connected, select the target using the ADB `-s` option. When `android/key.properties` is absent, Gradle signs the release-mode APK with the local debug certificate. [Signing configuration](../android/app/build.gradle.kts)
+
+```sh
+flutter build apk --release
+python tool/ci/verify_assets.py build/app/outputs/flutter-apk/app-release.apk
+adb devices -l
+adb install -r build/app/outputs/flutter-apk/app-release.apk
+adb shell am start -W -n com.example.sableen/.MainActivity
+```
+
+## Native CENC
+
+On each encrypted episode and its encrypted renditions, configure the media HTTPS `url`, ciphertext `bytes` and `sha256`, and the publisher’s HTTPS `clearKeyUrl`. Rust reads and deduplicates KIDs from `tenc` and sends a JSON POST with `type` set to `temporary`. The endpoint must return a `keys` array of JWKs with `kty` set to `oct`, using unpadded base64url for `kid` and `k`. [Catalog validation](../rust/src/api/library.rs) · [License exchange](../rust/src/cenc/license.rs)
+
+The native proxy supports non-fragmented MP4, `cenc` AES-CTR, inline `senc` in `stbl`, 8- or 16-byte IVs, and whole-sample or subsample encryption. It restores the format from `frma` and replaces protection information and the applicable auxiliary tables with equal-length `free` boxes to preserve offsets. The bundled catalog has no publisher Clear Key endpoints configured. [MP4 and byte-range implementation](../rust/src/cenc/)
+
+Rust tests cover the temporary license exchange, range reads and session revocation. The audio and video digest comparison requires `ffmpeg` on `PATH`. The Windows integration test uses a repository fixture and an in-memory test key to verify decoding, episode changes and revocation. [Integration tests](../integration_test/playback_test.dart)
+
+```powershell
+$fixture = (Resolve-Path rust/tests/data/cenc-av.mp4).Path
+flutter test --no-pub "--dart-define=SABLEEN_CENC_TEST_FILE=$fixture" --name="Native theater decodes CENC" integration_test/playback_test.dart -d windows
+cargo test --locked --manifest-path rust/Cargo.toml --features web-server -- --include-ignored
+```
+
+## Web deployment
+
+The Web distribution contains the Flutter frontend, Rust Wasm and an offline application shell. Serve the app over HTTPS with HTTP byte ranges, `application/wasm`, `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: credentialless`. Streaming requires a Service Worker and origins that support anonymous CORS. Cross-origin downloads also require exposure of the `Content-Range` response header. [Web workflow](../.github/workflows/stable.yml) · [Offline asset staging](../tool/stage_web.py)
+
+The local service below provides static assets, live charts and cast credits. It listens on `127.0.0.1:8080` by default, with an override through `SABLEEN_LISTEN`. In production, forward `/api/discovery` and `/api/series/{id}/cast` under the app’s HTTPS origin. The optional `SABLEEN_MEDIA_DIR` points to media cleared for distribution, which the server exposes as read-only MP4 resources with Range support under `/authorized-media/`. [Web server](../rust/src/bin/web.rs)
+
+```sh
+cargo run --release --locked --manifest-path rust/Cargo.toml --features web-server --bin sableen-web -- build/web
+```
+
+## Publisher delivery and verification
+
+Set `SABLEEN_PUBLISHER_FEED` to a directly accessible HTTPS feed. Its top-level object contains integer `version` (`1`) and an `episodes` array. Each episode specifies `seriesId`, `episodeId`, a one-based `episodeNumber`, the full cut’s `durationMs`, and a `files` array containing HTTPS `url` and `sha256` pairs. Preserve published order and existing identifiers, and cover the entire published season. Stable release verification requires at least one Full HD rendition per episode and coverage of each cataloged rendition. Prefer H.264 with HTTP 206, anonymous CORS and exposed `Content-Range` for files streamed on the Web. [Feed schema](../tool/publisher_feed.py)
+
+```sh
+python tool/publisher_feed.py inventory publisher-inventory.json
+python tool/publisher_feed.py check
+python tool/refresh_catalogs.py
+python tool/ci/check_streams.py --require-episodes --report source-measurements.json
+```
+
+`check_streams.py` requires curl, FFmpeg and ffprobe. It verifies episode order, byte counts, digests, duration, resolution and decoding near the end. For a single season, use `--series SERIES_ID` on the inventory export, refresh and verification commands. Use `check_flickreels.py --check-catalog` to validate bundled native HLS records offline, or specify `--series SERIES_ID --episode NUMBER --report REPORT.json` to check a particular episode. `audit_public.py --report REPORT.json` records official entries, duration, decoded frames and comparisons of HTTP 206 samples at different file offsets. [Media verification](../tool/ci/check_streams.py) · [HLS verification](../tool/ci/check_flickreels.py) · [Public entry audit](../tool/ci/audit_public.py)
+
+Use `--season-metadata` to refresh verified series relationships and season numbers, and `--guest-pages` to refresh official episode links. For SDR ByteVC2 media with a compatible decoder, the conversion tool can create an H.264 rendition and verify frame counts, dimensions and track boundaries. [Catalog refresh](../tool/refresh_catalogs.py) · [Compatibility conversion](../tool/transcode_bytevc2.py)
+
+The native HLS integration test checks first-episode decoding, seeking, autoplay and download integrity. Results depend on the publisher endpoint and CDN availability. Replace `DEVICE` with an identifier reported by `flutter devices`. [Playback integration test](../integration_test/playback_test.dart)
+
+```sh
+flutter test --no-pub --dart-define=SABLEEN_VERIFY_PUBLISHER_STREAM=true --name="Guest plays past ten seconds" integration_test/playback_test.dart -d DEVICE
+```
+
+The catalog test loads the application's bundled library and checks each published episode ID in every native edition for a selectable full episode. It fails on gaps and reports the available and total episode counts for each incomplete edition. Add `--dart-define=SABLEEN_VERIFY_LIVE_CATALOG=true` to the first command to include dramas and animated series from the current charts. The second command fetches every bundled FlickReels episode, decodes audio and video to the end, and checks duration, byte count and SHA-256.
+
+```sh
+flutter test --no-pub --dart-define=SABLEEN_VERIFY_FULL_CATALOG=true --name="Every catalog episode has a selectable full-length source" integration_test/playback_test.dart -d DEVICE
+python tool/ci/check_flickreels.py --report full-episode-decode.json
+```
+
+To exercise every available full episode in the native player, run the command below. It opens each episode from the application's catalog and checks duration and video output. For the current catalog, each episode must play through 12 seconds. The test log includes the result for each episode.
+
+```sh
+flutter test --no-pub --dart-define=SABLEEN_VERIFY_ALL_FULL_MEDIA=true --name="Each available full episode plays in the theater" integration_test/playback_test.dart -d DEVICE
+```
+
+## Stable releases
+
+Pull requests run verification. A push or manual run on `main` can publish after code quality checks, platform builds and tests, media coverage checks and asset digest verification succeed. Media verification checks full-season coverage, then runs batches of up to 200 episodes against the same feed digest. See `source-plan` and `source-measurements-*` for preflight and batch results. Official Android signing uses `ANDROID_RELEASE_KEYSTORE`, `ANDROID_RELEASE_PASSWORD` and `ANDROID_RELEASE_CERT_SHA256`, with `sableen` as the keystore alias. Stable releases include `SHA256SUMS` and build provenance. [Release workflow](../.github/workflows/stable.yml) · [Release asset verification](../tool/ci/release.py)
