@@ -44,7 +44,7 @@ impl Proxy {
                         if let Some(session) = session {
                             let _ = serve(req, &session.movie, &session.closed);
                         } else {
-                            let _ = req.respond(Response::empty(404));
+                            let _ = req.respond(empty(404));
                         }
                     }
                 });
@@ -122,18 +122,14 @@ pub(crate) fn close(url: &str) {
     }
 }
 
-struct Reader<'a> {
+struct MovieRange<'a> {
     movie: &'a Movie,
     pos: usize,
     end: usize,
-    closed: &'a AtomicBool,
 }
 
-impl Read for Reader<'_> {
+impl Read for MovieRange<'_> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        if self.closed.load(Ordering::Acquire) {
-            return Err(io::Error::other("closed media session"));
-        }
         let len = buf.len().min(self.end - self.pos);
         if len > 0 {
             self.movie.read(self.pos, &mut buf[..len])?;
@@ -143,16 +139,42 @@ impl Read for Reader<'_> {
     }
 }
 
+struct SessionReader<'a, R> {
+    data: R,
+    closed: &'a AtomicBool,
+}
+
+impl<R: Read> Read for SessionReader<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        // Revocation also applies to prefetched bytes and in-flight requests.
+        let check_open = || {
+            if self.closed.load(Ordering::Acquire) {
+                Err(io::Error::other("closed media session"))
+            } else {
+                Ok(())
+            }
+        };
+        check_open()?;
+        let count = self.data.read(buf)?;
+        check_open()?;
+        Ok(count)
+    }
+}
+
 fn header(name: &str, value: &str) -> Header {
     Header::from_bytes(name, value).expect("ASCII response header")
 }
 
+fn empty(status: u16) -> Response<io::Empty> {
+    Response::empty(status).with_header(header("Cache-Control", "no-store"))
+}
+
 fn serve(req: Request, movie: &Movie, closed: &AtomicBool) -> io::Result<()> {
     if closed.load(Ordering::Acquire) {
-        return req.respond(Response::empty(410));
+        return req.respond(empty(410));
     }
     if !matches!(req.method(), Method::Get | Method::Head) {
-        return req.respond(Response::empty(405).with_header(header("Allow", "GET, HEAD")));
+        return req.respond(empty(405).with_header(header("Allow", "GET, HEAD")));
     }
     let mut headers = vec![
         header("Content-Type", "video/mp4"),
@@ -166,8 +188,7 @@ fn serve(req: Request, movie: &Movie, closed: &AtomicBool) -> io::Result<()> {
         Some(range) => {
             let Some((start, end)) = byte_range(range.value.as_str(), size as u64) else {
                 return req.respond(
-                    Response::empty(416)
-                        .with_header(header("Content-Range", &format!("bytes */{size}"))),
+                    empty(416).with_header(header("Content-Range", &format!("bytes */{size}"))),
                 );
             };
             headers.push(header(
@@ -178,16 +199,37 @@ fn serve(req: Request, movie: &Movie, closed: &AtomicBool) -> io::Result<()> {
         }
         None => (200, 0, size),
     };
-    let reader = BufReader::with_capacity(
-        BLOCK,
-        Reader {
-            movie,
-            pos: start,
-            end,
-            closed,
-        },
-    );
+    let reader = SessionReader {
+        data: BufReader::with_capacity(
+            BLOCK.min(end - start),
+            MovieRange {
+                movie,
+                pos: start,
+                end,
+            },
+        ),
+        closed,
+    };
     let response = Response::new(StatusCode(status), headers, reader, Some(end - start), None)
         .with_chunked_threshold(usize::MAX);
     req.respond(response)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn revocation_stops_reads_from_an_already_filled_buffer() {
+        let closed = AtomicBool::new(false);
+        let mut reader = SessionReader {
+            data: BufReader::new(b"media".as_slice()),
+            closed: &closed,
+        };
+        let mut byte = [0];
+        reader.read_exact(&mut byte).unwrap();
+        assert_eq!(reader.data.buffer(), b"edia");
+        closed.store(true, Ordering::Release);
+        assert!(reader.read(&mut byte).is_err());
+    }
 }

@@ -35,6 +35,7 @@ const server = http.createServer((req, res) => {
     "Content-Type": mime[path.extname(file)] || "application/octet-stream",
     "Content-Length": size,
     "Accept-Ranges": "bytes",
+    ...(path.extname(file) === ".mp4" ? {"Cache-Control": "no-store"} : {}),
     "Cross-Origin-Opener-Policy": "same-origin",
     "Cross-Origin-Embedder-Policy": "credentialless",
   };
@@ -187,6 +188,19 @@ async function checkOnlineDiscovery(browser, url) {
       episode.press("Enter"),
     ]);
     await newGuestTab.waitForURL(fourth);
+    await newGuestTab.close();
+    const preview = bundled.episodes.find(e => e.sha256 && e.durationMs < e.listedMs - 1000);
+    if (preview) {
+      const requests = [];
+      await context.route(preview.url, route => {
+        requests.push(route.request().url());
+        return route.abort();
+      });
+      await page.getByRole('button', {name: new RegExp(`${preview.title}.*播放片段`, 's')}).press('Enter');
+      await page.getByText('在线播放需要浏览器启用 Service Worker', {exact: true}).waitFor();
+      assert.deepEqual(requests, []);
+      assert.deepEqual(await page.locator('video').evaluateAll(videos => videos.map(v => v.currentSrc).filter(Boolean)), []);
+    }
   } finally {
     await context.close();
   }
@@ -199,7 +213,7 @@ async function checkEpisodeTransition(browser, url, drama, renditions) {
     index >= 0 && episodes[index + 1],
     `Two consecutive full episodes are needed to verify autoplay for ${drama.title}`,
   );
-  const context = await browser.newContext({ serviceWorkers: "block" });
+  const context = await browser.newContext();
   try {
     const page = await context.newPage();
     await page.goto(url);
@@ -291,11 +305,82 @@ async function checkEpisodeTransition(browser, url, drama, renditions) {
   }
 }
 
+async function checkStreamingRanges(browser, appUrl) {
+  // One second of mono PCM. Make the origin cacheable so a second play must
+  // reach the server through the app's no-store worker.
+  const wav = Buffer.alloc(44 + 16000);
+  wav.write('RIFF', 0); wav.writeUInt32LE(wav.length - 8, 4);
+  wav.write('WAVEfmt ', 8); wav.writeUInt32LE(16, 16);
+  wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
+  wav.writeUInt32LE(8000, 24); wav.writeUInt32LE(16000, 28);
+  wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34);
+  wav.write('data', 36); wav.writeUInt32LE(wav.length - 44, 40);
+  const ranges = [];
+  const publisher = http.createServer((req, res) => {
+    ranges.push(req.headers.range);
+    const match = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range || '');
+    const start = match ? Number(match[1]) : 0;
+    const end = match?.[2] ? Math.min(Number(match[2]), wav.length - 1) : wav.length - 1;
+    res.writeHead(match ? 206 : 200, {
+      'Content-Type': 'audio/wav', 'Content-Length': end - start + 1,
+      'Access-Control-Allow-Origin': '*', 'Accept-Ranges': 'bytes',
+      'Cache-Control': 'public, max-age=86400',
+      ...(match ? {'Content-Range': `bytes ${start}-${end}/${wav.length}`} : {}),
+    }).end(wav.subarray(start, end + 1));
+  });
+  await new Promise(resolve => publisher.listen(0, '127.0.0.1', resolve));
+  const context = await browser.newContext();
+  try {
+    const page = await context.newPage();
+    for (let i = 0; i < 2; i++) {
+      await page.goto(appUrl);
+      await page.waitForFunction(() => typeof window.sableenMediaReady === 'function');
+      assert.equal(await page.evaluate(() => window.sableenMediaReady()), true);
+      const before = ranges.length;
+      await page.evaluate(async url => {
+        const audio = new Audio(url);
+        audio.muted = true;
+        document.body.appendChild(audio);
+        await audio.play();
+      }, `http://127.0.0.1:${publisher.address().port}/sample.wav`);
+      assert(ranges.length > before && ranges.slice(before).every(Boolean), 'Expected fresh byte ranges');
+      const previous = ranges.length;
+      const length = await page.evaluate(url => new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open('GET', url);
+        xhr.responseType = 'arraybuffer';
+        xhr.setRequestHeader('Cache-Control', 'no-store');
+        xhr.setRequestHeader('Range', 'bytes=0-43');
+        xhr.onload = () => resolve(xhr.response.byteLength);
+        xhr.onerror = () => reject(new Error('Cross-origin segment request failed'));
+        xhr.send();
+      }), `http://127.0.0.1:${publisher.address().port}/segment`);
+      assert.equal(length, 44);
+      assert(ranges.slice(previous).includes('bytes=0-43'), 'Expected a fresh segment request');
+      assert.deepEqual(await page.evaluate(() => caches.keys()), []);
+    }
+    await page.evaluate(() => navigator.serviceWorker.register(
+      new URL('sableen-offline.js', document.baseURI),
+    ).then(() => undefined));
+    await page.waitForFunction(() => navigator.serviceWorker.controller?.scriptURL.endsWith('/sableen-offline.js'),
+      undefined, {timeout: 120000});
+    await context.setOffline(true);
+    await page.reload();
+    await page.waitForFunction(() => typeof window.sableenMediaReady === 'function');
+    assert.equal(await page.evaluate(() => window.sableenMediaReady()), true);
+    assert(await page.evaluate(async () => (await caches.keys()).some(name => name.startsWith('sableen-shell:'))));
+  } finally {
+    await context.close();
+    publisher.close();
+  }
+}
+
 async function test() {
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   const browser = await chromium.launch({ channel: "chrome" });
   try {
     const url = `http://127.0.0.1:${server.address().port}/`;
+    await checkStreamingRanges(browser, url);
     await checkOnlineDiscovery(browser, url);
     const context = await browser.newContext({
       viewport: { width: 1000, height: 780 },
@@ -416,7 +501,7 @@ async function test() {
         await picker.waitFor();
       }
       console.log(
-        "Web catalog verified. Publisher playback requires successful source verification.",
+        "Verified the Web catalog, streaming cache policy, and offline shell. Live publisher playback was skipped.",
       );
       return;
     }

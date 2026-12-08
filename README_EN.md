@@ -4,7 +4,7 @@
 
 Sableen is an independently maintained, cross-platform player for Chinese short dramas and animated series. Flutter provides the interface and playback controls. Rust fetches public charts, ranks recommendations, parses catalogs, validates media and encodes viewing history. Guest viewing is available, with viewing history and preferences stored on the device.
 
-The theater opens on “猜你喜欢”. On startup, Rust fetches up to five pages each from Hongguo’s public live-action and animated charts. New viewers get a weighted random order based on chart positions. With viewing history, recently watched genres receive priority. Search and favorites use the broader catalog. When the charts are unavailable, the theater uses the last successful charts and bundled catalog. [Reference project](https://github.com/zfdang/hongguo-open-player/tree/e2694baa1cb1e41d42fc9c1cf9a59cc7d46129be)
+The theater opens on “猜你喜欢”. On startup, Rust fetches up to five pages each from Hongguo’s public live-action and animated charts. New viewers get a weighted random order based on chart positions. With viewing history, recently watched genres receive priority. Search and favorites use the broader catalog. When the charts are unavailable, the theater uses the last successful charts and bundled catalog.
 
 **Catalog status.** The bundled catalogs list 1,596 episodes across 20 live-action titles and 6,804 across 20 animated titles. All 40 titles link to the first three episodes on Hongguo’s official website. In the native player, guests can play episodes 1–12 of *The Lady from the Northeast Season 3* and episodes 1–19 of the FlickReels edition of *Reborn at 18: The Great-Grandma Takes Charge Season 5*. Of the remaining 38 titles, 37 have a ten-second first-episode preview. [Live-action catalog](assets/catalogs/hongguo.json) · [Animated catalog](assets/catalogs/comic.json) · [Hongguo player links](assets/publishers/hongguo-guests.json) · [FlickReels records](assets/publishers/flickreels.json)
 
@@ -14,7 +14,7 @@ Hongguo lists 102 episodes for *Reborn at 18* season 5 and FlickReels lists 103.
 
 ## Playback and offline storage
 
-In the episode picker, select “官网观看” or the external-link icon to watch that episode on Hongguo’s official website in a browser. Sableen requires no sign-in. The website controls episode availability, playback requirements and viewing progress there. Sableen verifies each link against the title and episode number published by Hongguo, following Hongguo Open Player’s approach to official episode listings. [Reference project](https://github.com/zfdang/hongguo-open-player/tree/e2694baa1cb1e41d42fc9c1cf9a59cc7d46129be)
+In the episode picker, select “官网观看” or the external-link icon to open the episode on Hongguo’s website. Sableen checks the link against the published title and episode number. The website controls access to its episodes and manages viewing progress there.
 
 Live charts add links for episodes explicitly marked open and supplied with a public episode identifier. For bundled titles, Sableen matches the new links against the known episode order. In-app playback of a complete season requires authorized media for every episode in that season.
 
@@ -38,15 +38,20 @@ Native downloads follow system proxy settings and process up to two episodes con
 
 ### Native CENC playback
 
-For a publisher-supplied encrypted MP4, use the ciphertext HTTPS URL, byte count and SHA-256 in the episode record. In the native app’s support directory, create `cenc/<ciphertext SHA-256>.json` containing `{"<32 hex digit KID>":"<32 hex digit AES key>"}`. Include each track’s KID and key when audio and video use different keys. The key file stays on the device.
+In the episode record under `assets/catalogs`, supply the encrypted MP4’s HTTPS `url`, ciphertext `bytes` and `sha256`, and the publisher’s HTTPS `clearKeyUrl`. Include the corresponding `clearKeyUrl` on each encrypted entry in `encodings`. Rust reads track KIDs from `tenc` and sends a JSON POST with session type `temporary`. The publisher endpoint must accept this request and return a `keys` array of `oct` JWKs with unpadded base64url `kid` and `k` values.
 
-Opening the episode uses a verified offline copy when available, or fetches byte ranges from the publisher through the system proxy. Rust supports non-fragmented MP4 with AES-CTR `cenc`, inline `senc` in `stbl`, 8- or 16-byte IVs, and whole-sample or subsample encryption. The loopback server decrypts each requested range and replaces `sinf` and encryption tables with equal-sized `free` boxes to preserve seek offsets. Switching episodes or leaving the player closes the session.
+Opening an episode for streaming reads HTTPS ranges through the system proxy. Rust handles keys, ciphertext and decrypted ranges in memory. The native player opens the session’s loopback URL directly with its media disk cache disabled. Switching episodes or leaving the player revokes that URL. An encrypted copy opened from Downloads still requires a connection for its temporary license. Viewing progress, preferences and explicit downloads use their own storage.
 
-Run the native player test with the bundled synthetic audio and video fixture in Windows PowerShell.
+The reader supports non-fragmented MP4 with AES-CTR `cenc`, inline `senc` in `stbl`, 8- or 16-byte IVs, and whole-sample or subsample encryption. The proxy restores the codec from `frma` and replaces `sinf` and encryption tables with equal-sized `free` boxes to preserve byte offsets. The bundled catalogs currently have no publisher Clear Key endpoint configured.
+
+Web streaming requires a Sableen service worker controlling the current page. It fetches clear media with anonymous CORS and `no-store`, preserving byte ranges. If the browser disables service workers, the player displays a message before requesting media. Downloaded episodes play from local blobs.
+
+Run these commands in Windows PowerShell to exercise the synthetic fixture. The native player test supplies the test key in memory and checks decoding, episode changes and session revocation. The Rust tests cover temporary license exchange, byte ranges and FFmpeg audio and video digest comparisons. The digest test requires `ffmpeg` on `PATH`.
 
 ```powershell
 $fixture = (Resolve-Path rust/tests/data/cenc-av.mp4).Path
 flutter test --no-pub "--dart-define=SABLEEN_CENC_TEST_FILE=$fixture" --name="Native theater decodes CENC" integration_test/playback_test.dart -d windows
+cargo test --locked --manifest-path rust/Cargo.toml --features web-server -- --include-ignored
 ```
 
 ## Build and verification

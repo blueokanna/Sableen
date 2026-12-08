@@ -119,13 +119,16 @@ class Library extends ChangeNotifier {
       for (final record in source) {
         final drama = record.forPlayback(
           renditions,
+          supportsCenc: !kIsWeb,
           supplemental: bySeries[record.id]?.episodes ?? const [],
         );
         if (record.episodes.any(
           (e) =>
               e.isPreview && drama.fullEpisodes.any((full) => full.id == e.id),
         )) {
-          previousCuts.add(record.forPlayback(renditions));
+          previousCuts.add(
+            record.forPlayback(renditions, supportsCenc: !kIsWeb),
+          );
         }
         if (titles.containsKey(drama.id)) {
           throw const FormatException('Duplicate title ID');

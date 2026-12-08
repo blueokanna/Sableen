@@ -93,10 +93,10 @@ fn text_body(result: Response<Body>, limit: usize) -> Result<String, String> {
     if status != 200 {
         return Err(format!("HTTP {status}"));
     }
-    let body = result.body.collect().map_err(|_| "invalid response body")?;
-    if body.len() > limit {
-        return Err("response size".into());
-    }
+    let body = result
+        .body
+        .collect_limited(limit)
+        .map_err(|_| "invalid or oversized response body")?;
     body.to_str()
         .map(str::to_owned)
         .map_err(|_| "response UTF-8".into())

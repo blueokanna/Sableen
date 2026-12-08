@@ -120,14 +120,22 @@ impl Movie {
     ) -> io::Result<Self> {
         let mut root = Vec::new();
         let mut pos = 0;
+        // Nearby top-level boxes share one upstream range. The size in each
+        // header lets us skip a large mdat without scanning its payload.
+        let mut window = [0; 4096];
+        let mut buffered = 0..0;
         while pos < size {
             if root.len() == 4096 {
                 return Err(invalid("too many top-level boxes"));
             }
-            let mut head = [0; 16];
             let len = (size - pos).min(16);
-            source.read(size, pos, &mut head[..len])?;
-            let a = Atom::header(&head[..len], pos, size)?;
+            if pos + len > buffered.end {
+                let count = window.len().min(size - pos);
+                source.read(size, pos, &mut window[..count])?;
+                buffered = pos..pos + count;
+            }
+            let offset = pos - buffered.start;
+            let a = Atom::header(&window[offset..offset + len], pos, size)?;
             if &a.kind == b"moof" {
                 return Err(invalid("fragmented CENC MP4 is unsupported"));
             }
@@ -140,7 +148,17 @@ impl Movie {
             return Err(invalid("MP4 movie metadata too large"));
         }
         let mut metadata = vec![0; length];
-        source.read(size, moov.start, &mut metadata)?;
+        let copied = if buffered.contains(&moov.start) {
+            let count = (buffered.end - moov.start).min(length);
+            let offset = moov.start - buffered.start;
+            metadata[..count].copy_from_slice(&window[offset..offset + count]);
+            count
+        } else {
+            0
+        };
+        if copied < length {
+            source.read(size, moov.start + copied, &mut metadata[copied..])?;
+        }
         let container = Atom::header(&metadata, 0, length)?;
         let children = container.children(&metadata, 0)?;
         if children.iter().any(|a| &a.kind == b"mvex") {

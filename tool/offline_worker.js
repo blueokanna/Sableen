@@ -1,4 +1,5 @@
 // The staging step embeds byte digests for this exact Web build.
+importScripts('sableen-stream.js');
 const assets = __SABLEEN_ASSETS__;
 const base = self.registration.scope;
 const prefix = `sableen-shell:${base}:`;
@@ -34,17 +35,13 @@ self.addEventListener("activate", (event) => {
         if (name.startsWith(prefix) && name !== cacheName)
           await caches.delete(name);
       }
-      await self.clients.claim();
     })(),
   );
 });
 
 self.addEventListener("fetch", (event) => {
   if (event.request.method !== "GET") return;
-  if (["video", "audio"].includes(event.request.destination)) {
-    event.respondWith(fetch(event.request, { cache: "no-store" }));
-    return;
-  }
+  if (isSableenMediaRequest(event.request)) return;
   const url = new URL(event.request.url);
   url.search = "";
   const key = url.href === base ? new URL("index.html", base).href : url.href;

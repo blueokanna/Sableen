@@ -81,6 +81,7 @@ void main() {
     testWidgets('Native theater decodes CENC through loopback', (tester) async {
       final size = await File(cencFixture).length();
       final sessions = <Uri>[];
+      Object? sessionError;
       Episode episode(String id) => Episode(
         id: id,
         title: 'CENC',
@@ -107,23 +108,42 @@ void main() {
             ),
             initial: 0,
             openCenc: (file, local) async {
-              expect(local, isNull);
-              final url = await openCencPlayback(
-                source: cencFixture, size: size, proxyRoute: 'DIRECT',
-                keysJson: '{"101112131415161718191a1b1c1d1e1f":"000102030405060708090a0b0c0d0e0f"}',
-              );
-              sessions.add(Uri.parse(url));
-              return url;
+              try {
+                if (local != null) throw StateError('Unexpected offline media');
+                final url = await openCencPlayback(
+                  source: cencFixture,
+                  size: size,
+                  proxyRoute: 'DIRECT',
+                  keysJson: '{"101112131415161718191a1b1c1d1e1f":"000102030405060708090a0b0c0d0e0f"}',
+                );
+                sessions.add(Uri.parse(url));
+                return url;
+              } catch (error) {
+                sessionError = error;
+                rethrow;
+              }
             },
           ),
         ),
       );
       final player = tester.widget<Video>(find.byType(Video)).controller.player;
+      final native = player.platform as NativePlayer;
       final deadline = Stopwatch()..start();
-      while (sessions.length < 2 || player.state.width != 48 ||
+      while (sessions.length < 2 ||
+          player.state.width != 48 ||
           player.state.position.inMilliseconds == 0) {
+        if (sessionError != null) {
+          fail('Opening the synthetic fixture failed: $sessionError');
+        }
         if (deadline.elapsed > const Duration(seconds: 30)) {
-          fail('CENC produced no decoded frame');
+          fail(
+            'CENC decoded ${player.state.width}×${player.state.height} at '
+            '${player.state.position} of ${player.state.duration}, '
+            '${sessions.length} sessions, ${player.state.playlist.medias.length} tracks, '
+            'playing ${player.state.playing}, paused ${await native.getProperty('pause')}, '
+            'cache-on-disk ${await native.getProperty('cache-on-disk')}, '
+            'playlist-pos ${await native.getProperty('playlist-pos')}',
+          );
         }
         await tester.pump(const Duration(milliseconds: 50));
       }
@@ -132,7 +152,10 @@ void main() {
       expect(uri.host, '127.0.0.1');
       expect(uri, sessions.last);
       expect(uri, isNot(sessions.first));
-      expect(await (player.platform as NativePlayer).getProperty('cache-on-disk'), 'no');
+      expect(
+        await (player.platform as NativePlayer).getProperty('cache-on-disk'),
+        'no',
+      );
       final client = HttpClient()..findProxy = (_) => 'DIRECT';
       addTearDown(() => client.close(force: true));
       Future<int> status(Uri uri) async {
@@ -140,12 +163,15 @@ void main() {
         await response.drain<void>();
         return response.statusCode;
       }
+
       expect(await status(sessions.first), 404);
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump();
       final closing = Stopwatch()..start();
       while (await status(uri) != 404) {
-        if (closing.elapsed > const Duration(seconds: 5)) fail('Playback session still open');
+        if (closing.elapsed > const Duration(seconds: 5)) {
+          fail('Playback session still open');
+        }
         await tester.pump(const Duration(milliseconds: 50));
       }
       await library.pendingWrites;
@@ -209,14 +235,20 @@ void main() {
               }
               await tester.pump(const Duration(milliseconds: 400));
             }
+            final native = player.platform as NativePlayer;
             fail(
-              'Episode $episode at ${player.state.position} of ${player.state.duration}',
+              'Episode $episode at ${player.state.position} of ${player.state.duration}; '
+              'lifecycle ${binding.lifecycleState}, playing ${player.state.playing}, '
+              'pause ${await native.getProperty('pause')}, cache pause ${await native.getProperty('paused-for-cache')}, '
+              'buffer ${await native.getProperty('demuxer-cache-duration')}, '
+              'video output ${await native.getProperty('vo-configured')}',
             );
           }
 
           await verifyPlayback(1, 12000);
-          await player.seek(player.state.duration - const Duration(seconds: 4));
-          await verifyPlayback(1, drama.episodes.first.durationMs! - 4000);
+          final target = player.state.duration - const Duration(seconds: 4);
+          await player.seek(target);
+          await verifyPlayback(1, target.inMilliseconds);
           await verifyPlayback(2, 6000);
           expect(
             library.latest(drama.id, drama.publishedIds![1])?.durationMs,
@@ -334,10 +366,7 @@ void main() {
           player.state.duration.inMilliseconds,
           closeTo(record.durationMs!, 250),
         );
-        expect(
-          player.state.playlist.medias.single.uri,
-          Media(record.url).uri,
-        );
+        expect(player.state.playlist.medias.single.uri, Media(record.url).uri);
         await verifyOutput();
         await tester.sendKeyEvent(LogicalKeyboardKey.space);
         await until(

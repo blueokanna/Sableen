@@ -2,7 +2,11 @@ import 'package:media_kit/media_kit.dart';
 
 /// media_kit 1.2.6 enables an on-disk demux cache and opens even a single URI
 /// via a temporary playlist. Submit this track directly to libmpv.
-Future<void> openPlayerMedia(Player player, Media media, {required bool play}) async {
+Future<void> openPlayerMedia(
+  Player player,
+  Media media, {
+  required bool play,
+}) async {
   final native = player.platform as NativePlayer;
   await native.setProperty('cache-on-disk', 'no');
   if (await native.getProperty('cache-on-disk') != 'no') {

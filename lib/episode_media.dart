@@ -11,6 +11,7 @@ extension DramaPlayback on Drama {
   Drama forPlayback(
     Map<String, dynamic> renditions, {
     List<Episode> supplemental = const [],
+    bool supportsCenc = true,
   }) {
     final order = publishedIds ?? [for (final episode in episodes) episode.id];
     final media = {
@@ -40,8 +41,9 @@ extension DramaPlayback on Drama {
       publishedIds: order,
       episodes: [
         for (final id in order)
-          if (media[id] case final episode?)
-            episode.withPlaybackRenditions(renditions),
+          ?media[id]
+              ?.withPlaybackRenditions(renditions)
+              ._playable(supportsCenc),
       ],
     );
   }
@@ -144,19 +146,35 @@ extension EpisodeMedia on Episode {
   bool hasLongerHistory(Progress prior) =>
       isPreview && prior.episode == id && prior.durationMs > durationMs! + 1000;
 
-  Episode withEncoding(VideoEncoding file) => Episode(
-    id: id,
-    title: title,
-    url: file.url,
-    clearKeyUrl: file.clearKeyUrl,
-    page: page,
-    bytes: file.bytes,
-    sha256: file.sha256,
-    durationMs: durationMs,
-    listedMs: listedMs,
-    encodings: encodings,
-    mirrors: file.sha256 == sha256 ? mirrors : null,
-  );
+  Episode? _playable(bool supportsCenc) {
+    final files = encodings ?? const <VideoEncoding>[];
+    if (supportsCenc ||
+        clearKeyUrl == null && files.every((f) => f.clearKeyUrl == null)) {
+      return this;
+    }
+    final clear = files
+        .where((f) => f.clearKeyUrl == null)
+        .toList(growable: false);
+    if (clear.isEmpty) return null;
+    final selected =
+        clear.where((f) => f.sha256 == sha256).firstOrNull ?? clear.first;
+    return withEncoding(selected, available: clear);
+  }
+
+  Episode withEncoding(VideoEncoding file, {List<VideoEncoding>? available}) =>
+      Episode(
+        id: id,
+        title: title,
+        url: file.url,
+        clearKeyUrl: file.clearKeyUrl,
+        page: page,
+        bytes: file.bytes,
+        sha256: file.sha256,
+        durationMs: durationMs,
+        listedMs: listedMs,
+        encodings: available ?? encodings,
+        mirrors: file.sha256 == sha256 ? mirrors : null,
+      );
 
   Episode withPlaybackRenditions(Map<String, dynamic> renditions) {
     final primary = renditions[sha256];

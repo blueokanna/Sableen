@@ -21,7 +21,7 @@ def stage_offline_shell(root):
         if not file.is_file() or file.name.startswith('.') or file.suffix in ('.symbols', '.mp4'):
             continue
         if relative.split('/')[0] not in ('assets', 'canvaskit', 'icons', 'pkg') and relative not in (
-                'index.html', 'flutter_bootstrap.js', 'main.dart.js', 'favicon.png', 'manifest.json'):
+                'index.html', 'flutter_bootstrap.js', 'sableen-stream.js', 'main.dart.js', 'favicon.png', 'manifest.json'):
             continue
         if relative.startswith('canvaskit/') and file.name not in ('canvaskit.js', 'canvaskit.wasm'):
             continue

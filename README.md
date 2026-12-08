@@ -4,7 +4,7 @@
 
 Sableen 是一个独立维护的跨平台短剧与漫剧客户端。Flutter 负责界面与播放交互，Rust 负责实时热榜、推荐排序、剧单解析、媒体记录验证和历史编码。Sableen 支持游客播放，设备内保存观看记录与偏好。
 
-剧场默认打开「猜你喜欢」。启动时向红果公开短剧和漫剧热榜取数，各读取最多五页。没有观看历史时，Rust 按热榜位置加权随机推荐。有历史时，推荐优先匹配近期观看时长较多的题材。搜索和收藏可以浏览已收录的作品，不受推荐顺序限制。榜单暂时不可达时，剧场使用上次成功加载的榜单和内置剧单。榜单浏览和分集身份核对参考了 Hongguo Open Player。[参考项目](https://github.com/zfdang/hongguo-open-player/tree/e2694baa1cb1e41d42fc9c1cf9a59cc7d46129be)
+剧场默认打开「猜你喜欢」。启动时向红果公开短剧和漫剧热榜取数，各读取最多五页。没有观看历史时，Rust 按热榜位置加权随机推荐。有历史时，推荐优先匹配近期观看时长较多的题材。搜索和收藏可以浏览已收录的作品，不受推荐顺序限制。榜单暂时不可达时，剧场使用上次成功加载的榜单和内置剧单。
 
 **当前片库**收录 20 部短剧（1,596 集）和 20 部漫剧（6,804 集）的分集目录。40 部作品的前 3 集均有红果官网观看入口。原生内置播放器另可播放《少夫人来自东北3》第 1–12 集和《十八岁太奶奶驾到，重整家族荣耀第五部》FlickReels 版第 1–19 集。其余 38 部中，37 部收录了 10 秒首集片段。[短剧剧单](assets/catalogs/hongguo.json) · [漫剧剧单](assets/catalogs/comic.json) · [红果官网分集](assets/publishers/hongguo-guests.json) · [FlickReels 分集记录](assets/publishers/flickreels.json)
 
@@ -14,7 +14,7 @@ Sableen 是一个独立维护的跨平台短剧与漫剧客户端。Flutter 负�
 
 ## 播放与离线存储
 
-在选集里点「官网观看」或分集右侧的外部链接图标，即可用浏览器打开红果发布的对应分集。Sableen 无需登录，官网当前开放的集数和播放条件以官网为准。官网观看进度由浏览器中的官网处理。分集链接按官网标注的剧目和集序核对，参考了 Hongguo Open Player 的官网分集处理流程。[参考项目](https://github.com/zfdang/hongguo-open-player/tree/e2694baa1cb1e41d42fc9c1cf9a59cc7d46129be)
+在选集里点「官网观看」或分集右侧的外部链接图标，浏览器会打开对应的红果官网分集。Sableen 按官网标注的剧目和集序核对链接。官网决定开放集数和播放条件，并管理在官网产生的观看进度。
 
 实时榜单会带入官网明确标为开放且提供了分集标识的链接。内置剧单根据对应剧目的已知分集标识与官网链接核对新入口。应用内全季播放需要发行方提供覆盖该季所有分集的授权片源。
 
@@ -38,15 +38,20 @@ Sableen 界面和内置播放器没有广告位。右上角的「红果官网登
 
 ### 原生 CENC 播放
 
-片方提供加密 MP4 和内容密钥时，将密文的 HTTPS 地址、字节数与 SHA-256 填入分集记录。在原生应用的支持目录创建 `cenc/<密文 SHA-256>.json`，内容为 `{"<32 位十六进制 KID>":"<32 位十六进制 AES 密钥>"}`。音轨和视频轨使用不同密钥时，在同一文件内列出两个 KID。密钥文件保存在设备上。
+在 `assets/catalogs` 的分集记录中填写密文 MP4 的 HTTPS 地址 `url`、字节数 `bytes`、SHA-256 `sha256` 和片方的 HTTPS Clear Key 地址 `clearKeyUrl`。有多种清晰度时，在每个加密 `encodings` 条目上填写对应的 `clearKeyUrl`。Rust 从 MP4 的 `tenc` 读取音视频轨的 KID，向片方提交 `type` 为 `temporary` 的 JSON POST。响应的 `keys` 数组使用 `oct` 类型的 JWK，`kid` 与 `k` 均为无填充的 base64url。片方接口需能接受此请求。
 
-从选集打开该记录后，Rust 优先读取校验过的离线密文，在线播放则使用系统代理向发行方的 HTTPS 源发送 Range 请求。支持非分片 MP4、`cenc` AES-CTR、`stbl` 内的 `senc`、8 或 16 字节 IV，以及整样本和子样本加密。本地代理按需解密并以等长 `free` 替换 `sinf` 和样本加密表，保持拖动偏移。切集或退出播放器会关闭对应的回环地址。
+从选集在线播放时，Rust 经系统代理读取 HTTPS Range，在内存中处理密钥、密文和解密后的数据。原生播放器直接打开会话专用的回环 URL，关闭媒体磁盘缓存。切集或退出后，旧 URL 失效。从下载页打开已校验的加密副本仍需联网取得临时密钥。观看进度、偏好和用户发起的下载沿用各自的存储机制。
 
-在 Windows PowerShell 中可用仓库的合成音视频样片验证内置播放器。
+支持非分片 MP4、`cenc` AES-CTR、`stbl` 内联 `senc`、8 或 16 字节 IV、整样本和子样本加密。代理根据 `frma` 恢复编码格式，将 `sinf` 和样本加密表替换为等长 `free`，保持原有字节偏移。当前内置剧单尚未配置片方 Clear Key 接口。
+
+Web 在线播放普通媒体需要当前页面受 Sableen 的 Service Worker 控制。它使用匿名 CORS 和 `no-store` 请求媒体并保留 Range。浏览器禁用 Service Worker 时，播放器会在发起媒体请求前提示。已下载的 Web 媒体通过本地 Blob 播放。
+
+在 Windows PowerShell 中，以下命令用仓库的合成样片检验原生出画、切集和回环地址撤销。Windows 测试直接在内存中提供测试密钥。Rust 测试另行检查临时授权请求、Range 和 FFmpeg 解码后的音视频摘要，最后一项需要 `ffmpeg` 在 `PATH` 上。
 
 ```powershell
 $fixture = (Resolve-Path rust/tests/data/cenc-av.mp4).Path
 flutter test --no-pub "--dart-define=SABLEEN_CENC_TEST_FILE=$fixture" --name="Native theater decodes CENC" integration_test/playback_test.dart -d windows
+cargo test --locked --manifest-path rust/Cargo.toml --features web-server -- --include-ignored
 ```
 
 ## 构建与验证

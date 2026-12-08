@@ -122,6 +122,10 @@ mod tests {
     use courierust::courierust_body::Body;
     use courierust::courierust_http::{request::Request, response::Response};
     use courierust::courierust_server::Server;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
 
     #[test]
     fn seeks_over_upstream_ranges_and_checks_the_representation() {
@@ -129,8 +133,11 @@ mod tests {
         let size = sample.len();
         let server = Server::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/test.mp4", server.local_addr().unwrap());
+        let reads = Arc::new(AtomicUsize::new(0));
+        let observed = reads.clone();
         let server = server
             .serve_background(move |req: Request<Body>| {
+                observed.fetch_add(1, Ordering::Relaxed);
                 assert_eq!(
                     req.headers.get("cache-control").unwrap().to_str().unwrap(),
                     "no-store"
@@ -175,12 +182,14 @@ mod tests {
             url,
             etag: tag,
         };
+        let before = reads.load(Ordering::Relaxed);
         let movie = Movie::open(source, size, |_| {
             crate::cenc::license::from_hex(
                 r#"{"101112131415161718191a1b1c1d1e1f":"000102030405060708090a0b0c0d0e0f"}"#,
             )
         })
         .unwrap();
+        assert_eq!(reads.load(Ordering::Relaxed) - before, 1);
         let mut tail = [0; 32];
         movie.read(size - tail.len(), &mut tail).unwrap();
         assert_ne!(tail[..], sample[size - tail.len()..]);

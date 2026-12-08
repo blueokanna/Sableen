@@ -15,7 +15,7 @@ import 'favorite_button.dart';
 import 'hongguo_guest.dart';
 import 'library.dart';
 import 'offline.dart';
-import 'player_open_web.dart' if (dart.library.io) 'player_open_native.dart';
+import 'player_open.dart';
 import 'player_sheet.dart';
 import 'playback_shortcuts.dart';
 import 'playback_window.dart';
@@ -76,6 +76,7 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
   int watched = 0, previous = 0, lastWrite = 0;
   bool opening = true, failed = false, closed = false, completed = false;
   bool mediaOpened = false;
+  bool needsStreamingWorker = false;
   bool background = false, seeking = false;
   bool choosingNext = false;
   bool showControls = true, smallWindow = false, supportsPip = false;
@@ -298,7 +299,12 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
   }
 
   void _prefetchFollowing(int position, int duration) {
-    if (position < 1000 || duration <= 0 || duration - position > 30000) return;
+    if (widget.preferOffline ||
+        position < 1000 ||
+        duration <= 0 ||
+        duration - position > 30000) {
+      return;
+    }
     final next = drama.nextEpisodeIndex(index);
     if (next == null) return;
     final file = drama.episodes[next];
@@ -327,6 +333,7 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
     prefetch = null;
     opening = true;
     mediaOpened = false;
+    needsStreamingWorker = false;
     failed = false;
     completed = false;
     dragging = null;
@@ -361,10 +368,12 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
       cencSource = null;
       localSource = null;
       try {
-        if (player.state.playlist.medias.isNotEmpty) await player.stop();
+        await Future.wait([
+          if (oldCenc != null) closeCencPlayback(url: oldCenc),
+          if (player.state.playlist.medias.isNotEmpty) player.stop(),
+        ]);
       } finally {
         releaseOfflinePath(old);
-        if (oldCenc != null) await closeCencPlayback(url: oldCenc);
       }
       if (!current()) return;
       final local = widget.preferOffline ? await offlinePath(episode) : null;
@@ -397,6 +406,10 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
         player,
         Media(
           source,
+          httpHeaders:
+              source.startsWith('https://') || source.startsWith('http://')
+              ? const {'Cache-Control': 'no-store'}
+              : null,
           start: !deferSeek && previous > 0
               ? Duration(milliseconds: previous)
               : null,
@@ -406,13 +419,14 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
       if (!current()) return;
       mediaOpened = true;
       if (!closed && background) await player.pause();
-    } catch (_) {
+    } catch (error) {
       if (!current()) return;
       final cenc = cencSource;
       cencSource = null;
       if (cenc != null) await closeCencPlayback(url: cenc);
       if (!current()) return;
       failed = true;
+      needsStreamingWorker = error is StreamingWorkerUnavailable;
     }
     if (!current()) return;
     opening = false;
@@ -718,11 +732,9 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
       unawaited(s.cancel());
     }
     timeline.dispose();
+    if (cencSource case final url?) unawaited(closeCencPlayback(url: url));
     unawaited(
-      player.dispose().whenComplete(() async {
-        releaseOfflinePath(localSource);
-        if (cencSource case final url?) await closeCencPlayback(url: url);
-      }),
+      player.dispose().whenComplete(() => releaseOfflinePath(localSource)),
     );
     super.dispose();
   }
@@ -884,6 +896,15 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
+                          if (needsStreamingWorker)
+                            Text(
+                              context.zh(
+                                '在线播放需要浏览器启用 Service Worker',
+                                '線上播放需要瀏覽器啟用 Service Worker',
+                              ),
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(color: Colors.white),
+                            ),
                           FilledButton.tonalIcon(
                             onPressed: opening
                                 ? null

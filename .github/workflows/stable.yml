@@ -106,7 +106,9 @@ jobs:
             if ($app.MainWindowHandle -eq 0 -or !$app.Responding) { throw 'No responsive application window' }
           } finally { if (!$app.HasExited) { $app.Kill() } }
       - name: Test catalog and verified playback
-        run: flutter test --no-pub "--dart-define=SABLEEN_VERIFY_PLAYBACK=$env:SABLEEN_VERIFY_PLAYBACK" integration_test/playback_test.dart -d windows
+        run: |
+          $fixture = (Resolve-Path rust/tests/data/cenc-av.mp4).Path
+          flutter test --no-pub "--dart-define=SABLEEN_CENC_TEST_FILE=$fixture" "--dart-define=SABLEEN_VERIFY_PLAYBACK=$env:SABLEEN_VERIFY_PLAYBACK" integration_test/playback_test.dart -d windows
       - uses: ./.github/actions/artifact
         if: needs.sources.result == 'success'
         with: { file: Sableen-windows-x64-setup.exe }

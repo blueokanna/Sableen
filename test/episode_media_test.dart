@@ -456,6 +456,7 @@ void main() {
       height: 1920,
       url: 'https://example.org/1080.mp4',
       sha256: 'b' * 64,
+      clearKeyUrl: 'https://keys.example.org/hd',
       bytes: 300,
     );
     final source = Episode(
@@ -464,16 +465,31 @@ void main() {
       sha256: primary.sha256,
       bytes: primary.bytes,
       url: primary.url,
+      durationMs: 1000,
+      listedMs: 1000,
       encodings: [primary, alternate],
       mirrors: ['https://example.org/mirror.mp4'],
     );
     final hash = 'c' * 64;
+    expect(source.withEncoding(alternate).clearKeyUrl, alternate.clearKeyUrl);
+    final encrypted = source.withEncoding(alternate);
+    final drama = Drama(
+      id: 'show',
+      title: 'Show',
+      tags: const [],
+      episodes: [encrypted],
+    );
+    final clear = drama.forPlayback({}, supportsCenc: false).episodes.single;
+    expect(clear.url, primary.url);
+    expect(clear.files.single.clearKeyUrl, isNull);
+    expect(drama.forPlayback({}).episodes.single.url, alternate.url);
     final playback = source.withPlaybackRenditions({
       alternate.sha256: {'sha256': hash, 'bytes': 450},
     });
     expect(playback.url, primary.url);
     expect(playback.mirrors, source.mirrors);
     final hd = playback.files.last;
+    expect(hd.clearKeyUrl, isNull);
     expect(
       (hd.id, hd.bytes, hd.sha256, hd.url, hd.mirrors),
       ('2', 450, hash, 'asset:///assets/renditions/$hash.mp4', null),

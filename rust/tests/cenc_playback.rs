@@ -96,7 +96,17 @@ fn decrypts_both_tracks_and_serves_seek_ranges() {
         404
     );
     close_cenc_playback(url.clone());
-    assert_eq!(client.get(url).unwrap().status.as_u16(), 404);
+    let revoked = client.get(url).unwrap();
+    assert_eq!(revoked.status.as_u16(), 404);
+    assert_eq!(
+        revoked
+            .headers
+            .get("cache-control")
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        "no-store"
+    );
 }
 
 #[test]

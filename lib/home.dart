@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/rendering.dart' as rendering show ScrollCacheExtent;
 import 'package:material_ui/material_ui.dart';
 
 import 'design.dart';
@@ -326,7 +327,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       key: PageStorageKey(
         history ? 'history' : 'catalog-${filter.name}-$onlyFavorites',
       ),
-      scrollCacheExtent: const ScrollCacheExtent.pixels(150),
+      scrollCacheExtent: const rendering.ScrollCacheExtent.pixels(150),
       slivers: [
         SliverPadding(
           padding: EdgeInsets.fromLTRB(

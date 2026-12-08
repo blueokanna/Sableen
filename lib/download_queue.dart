@@ -13,7 +13,8 @@ import 'download_status.dart';
 import 'episode_media.dart';
 import 'publisher_stream.dart';
 export 'download_status.dart';
-export 'native_stream.dart' show mediaUrl, prefetchableMedia, prepareCencPlayback;
+export 'native_stream.dart'
+    show mediaUrl, prefetchableMedia, prepareCencPlayback;
 
 class EpisodeDownload {
   EpisodeDownload(this.title, this.episode);
