@@ -1,0 +1,193 @@
+mod license;
+mod movie;
+mod source;
+
+use crate::media_range::byte_range;
+use movie::Movie;
+use source::{BLOCK, Source};
+use std::collections::HashMap;
+use std::io::{self, BufReader, Read};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
+use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
+
+const WORKERS: usize = 3;
+static PROXY: Mutex<Option<Proxy>> = Mutex::new(None);
+
+struct Session {
+    movie: Movie,
+    closed: AtomicBool,
+}
+
+struct Proxy {
+    origin: String,
+    sessions: Arc<Mutex<HashMap<String, Arc<Session>>>>,
+}
+
+impl Proxy {
+    fn start() -> io::Result<Self> {
+        let server = Arc::new(Server::http("127.0.0.1:0").map_err(io::Error::other)?);
+        let proxy = Self {
+            origin: format!("http://{}", server.server_addr()),
+            sessions: Arc::default(),
+        };
+        for started in 0..WORKERS {
+            let listener = server.clone();
+            let sessions = proxy.sessions.clone();
+            let worker = std::thread::Builder::new()
+                .name("cenc-playback".into())
+                .spawn(move || {
+                    for req in listener.incoming_requests() {
+                        let session = sessions.lock().ok().and_then(|s| s.get(req.url()).cloned());
+                        if let Some(session) = session {
+                            let _ = serve(req, &session.movie, &session.closed);
+                        } else {
+                            let _ = req.respond(Response::empty(404));
+                        }
+                    }
+                });
+            if let Err(error) = worker {
+                for _ in 0..started {
+                    server.unblock();
+                }
+                return Err(error);
+            }
+        }
+        Ok(proxy)
+    }
+}
+
+pub(crate) fn open(source: String, size: u32, key_json: String, route: &str) -> io::Result<String> {
+    let json = zeroize::Zeroizing::new(key_json);
+    prepare(source, size, route, |_| license::from_hex(&json))
+}
+
+pub(crate) fn open_licensed(
+    source: String,
+    size: u32,
+    url: &str,
+    media_route: &str,
+    license_route: &str,
+) -> io::Result<String> {
+    prepare(source, size, media_route, |ids| {
+        license::acquire(url, license_route, ids)
+    })
+}
+
+fn prepare(
+    source: String,
+    size: u32,
+    route: &str,
+    resolve: impl FnOnce(&[license::KeyId]) -> io::Result<license::KeySet>,
+) -> io::Result<String> {
+    if !(1..=536_870_912).contains(&size) {
+        return Err(io::Error::other("invalid CENC input size"));
+    }
+    let size = size as usize;
+    let source = Source::open(source, size, route)?;
+    let movie = Movie::open(source, size, resolve)?;
+    let mut token = [0; 16];
+    getrandom::fill(&mut token).map_err(|_| io::Error::other("media session token"))?;
+    let path = format!("/{}.mp4", hex::encode(token));
+    let mut guard = PROXY.lock().map_err(|_| io::Error::other("proxy lock"))?;
+    let proxy = match guard.as_ref() {
+        Some(proxy) => proxy,
+        None => guard.insert(Proxy::start()?),
+    };
+    let url = format!("{}{path}", proxy.origin);
+    proxy
+        .sessions
+        .lock()
+        .map_err(|_| io::Error::other("session lock"))?
+        .insert(
+            path,
+            Arc::new(Session {
+                movie,
+                closed: AtomicBool::new(false),
+            }),
+        );
+    Ok(url)
+}
+
+pub(crate) fn close(url: &str) {
+    if let Ok(proxy) = PROXY.lock()
+        && let Some(proxy) = proxy.as_ref()
+        && let Some(path) = url.strip_prefix(&proxy.origin)
+        && let Ok(mut sessions) = proxy.sessions.lock()
+        && let Some(session) = sessions.remove(path)
+    {
+        session.closed.store(true, Ordering::Release);
+    }
+}
+
+struct Reader<'a> {
+    movie: &'a Movie,
+    pos: usize,
+    end: usize,
+    closed: &'a AtomicBool,
+}
+
+impl Read for Reader<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.closed.load(Ordering::Acquire) {
+            return Err(io::Error::other("closed media session"));
+        }
+        let len = buf.len().min(self.end - self.pos);
+        if len > 0 {
+            self.movie.read(self.pos, &mut buf[..len])?;
+            self.pos += len;
+        }
+        Ok(len)
+    }
+}
+
+fn header(name: &str, value: &str) -> Header {
+    Header::from_bytes(name, value).expect("ASCII response header")
+}
+
+fn serve(req: Request, movie: &Movie, closed: &AtomicBool) -> io::Result<()> {
+    if closed.load(Ordering::Acquire) {
+        return req.respond(Response::empty(410));
+    }
+    if !matches!(req.method(), Method::Get | Method::Head) {
+        return req.respond(Response::empty(405).with_header(header("Allow", "GET, HEAD")));
+    }
+    let mut headers = vec![
+        header("Content-Type", "video/mp4"),
+        header("Accept-Ranges", "bytes"),
+        header("Cache-Control", "no-store"),
+    ];
+    let size = movie.size;
+    let range = req.headers().iter().find(|h| h.field.equiv("Range"));
+    let conditional = req.headers().iter().any(|h| h.field.equiv("If-Range"));
+    let (status, start, end) = match range.filter(|_| !conditional) {
+        Some(range) => {
+            let Some((start, end)) = byte_range(range.value.as_str(), size as u64) else {
+                return req.respond(
+                    Response::empty(416)
+                        .with_header(header("Content-Range", &format!("bytes */{size}"))),
+                );
+            };
+            headers.push(header(
+                "Content-Range",
+                &format!("bytes {start}-{end}/{size}"),
+            ));
+            (206, start as usize, end as usize + 1)
+        }
+        None => (200, 0, size),
+    };
+    let reader = BufReader::with_capacity(
+        BLOCK,
+        Reader {
+            movie,
+            pos: start,
+            end,
+            closed,
+        },
+    );
+    let response = Response::new(StatusCode(status), headers, reader, Some(end - start), None)
+        .with_chunked_threshold(usize::MAX);
+    req.respond(response)
+}

@@ -59,6 +59,37 @@ fn eligibility_ties_and_genre_affinity() {
 }
 
 #[test]
+fn discovery_shuffles_popular_titles_and_ranks_matches_before_unrelated_hits() {
+    let catalog = || {
+        [
+            ("seen", "爱情"),
+            ("popular-a", "喜剧"),
+            ("related", "爱情"),
+            ("popular-b", "悬疑"),
+        ]
+        .into_iter()
+        .map(|(id, tag)| Candidate {
+            id: id.into(),
+            tags: vec![tag.into()],
+        })
+        .collect()
+    };
+    let popular = || vec!["popular-a".into(), "popular-b".into()];
+    let orders = (1..40)
+        .map(|seed| {
+            let results = discover_titles(catalog(), vec![], 0, popular(), seed);
+            assert!(results[0].starts_with("popular-"));
+            assert_eq!(results.len(), 4);
+            results
+        })
+        .collect::<std::collections::HashSet<_>>();
+    assert!(orders.len() > 1);
+    let results = discover_titles(catalog(), vec![watch()], 1_700_000_000, popular(), 12);
+    assert_eq!(results[0], "related");
+    assert!(!results.iter().any(|id| id == "seen"));
+}
+
+#[test]
 fn catalog_rejects_ambiguous_ids_and_non_https() {
     let drama = r#"{"id":"s","title":"剧","tags":["A"],"episodes":[{"id":"e","title":"一","url":"https://cdn.example.org/v.mp4"}]}"#;
     let input = |rows: &str| format!(r#"{{"version":1,"dramas":[{rows}]}}"#).into_bytes();
@@ -125,6 +156,23 @@ fn catalog_preserves_every_distinct_verified_resolution() {
     );
     let catalog = parse_catalog(json.clone().into_bytes()).unwrap();
     assert_eq!(catalog[0].episodes[0].encodings.as_ref().unwrap().len(), 17);
+    let licensed = json.replace(
+        r#""url":"https://cdn.example.org/1.mp4""#,
+        r#""url":"https://cdn.example.org/1.mp4","clearKeyUrl":"https://keys.example.org/license""#,
+    );
+    let episode = &parse_catalog(licensed.as_bytes().into()).unwrap()[0].episodes[0];
+    assert_eq!(
+        episode.clear_key_url.as_deref(),
+        Some("https://keys.example.org/license")
+    );
+    assert!(
+        parse_catalog(
+            licensed
+                .replace("https://keys.", "http://keys.")
+                .into_bytes()
+        )
+        .is_err()
+    );
     assert!(parse_catalog(json.replace("\"width\":32,", "\"width\":0,").into_bytes()).is_err());
 }
 

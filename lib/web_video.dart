@@ -5,6 +5,11 @@ external JSObject? get _pictureInPictureElement;
 
 bool get inPictureInPicture => _pictureInPictureElement != null;
 
+@JS('document.fullscreenElement')
+external JSObject? get _fullscreenElement;
+
+bool? get inFullscreen => _fullscreenElement != null;
+
 @JS('document.pictureInPictureEnabled')
 external bool? get supportsPictureInPicture;
 
@@ -25,6 +30,12 @@ void Function() onExitPictureInPicture(void Function() update) {
   final listener = ((JSObject event) => update()).toJS;
   _addListener('leavepictureinpicture', listener, true);
   return () => _removeListener('leavepictureinpicture', listener, true);
+}
+
+void Function() onFullscreenChange(void Function() update) {
+  final listener = ((JSObject event) => update()).toJS;
+  _addListener('fullscreenchange', listener, false);
+  return () => _removeListener('fullscreenchange', listener, false);
 }
 
 Future<bool> enterPictureInPicture() async {

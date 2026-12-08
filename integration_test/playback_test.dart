@@ -14,8 +14,10 @@ import 'package:sableen/library.dart';
 import 'package:sableen/offline.dart';
 import 'package:sableen/playback.dart';
 import 'package:sableen/preferences.dart';
-import 'package:sableen/src/rust/api/library.dart' show Progress;
+import 'package:sableen/src/rust/api/library.dart'
+    show Drama, Episode, Progress;
 import 'package:sableen/src/rust/frb_generated.dart';
+import 'package:sableen/src/rust/api/media.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class _TestPreferences extends SharedPreferencesAsync {
@@ -74,6 +76,81 @@ void main() {
     await initializePlayback();
   });
   tearDownAll(binding.platformDispatcher.clearSemanticsEnabledTestValue);
+  const cencFixture = String.fromEnvironment('SABLEEN_CENC_TEST_FILE');
+  if (cencFixture.isNotEmpty) {
+    testWidgets('Native theater decodes CENC through loopback', (tester) async {
+      final size = await File(cencFixture).length();
+      final sessions = <Uri>[];
+      Episode episode(String id) => Episode(
+        id: id,
+        title: 'CENC',
+        url: 'https://example.org/fixture.mp4',
+        bytes: size,
+        durationMs: 1000,
+        listedMs: 1000,
+      );
+      final disk = _TestPreferences();
+      addTearDown(() => disk.clear(allowList: disk.keys));
+      final library = Library(disk);
+      await tester.pumpWidget(
+        MaterialApp(
+          locale: hans,
+          supportedLocales: const [hans, hant],
+          localizationsDelegates: GlobalMaterialLocalizations.delegates,
+          home: Theater(
+            library: library,
+            drama: Drama(
+              id: 'cenc-test',
+              title: 'CENC',
+              tags: const [],
+              episodes: [episode('1'), episode('2')],
+            ),
+            initial: 0,
+            openCenc: (file, local) async {
+              expect(local, isNull);
+              final url = await openCencPlayback(
+                source: cencFixture, size: size, proxyRoute: 'DIRECT',
+                keysJson: '{"101112131415161718191a1b1c1d1e1f":"000102030405060708090a0b0c0d0e0f"}',
+              );
+              sessions.add(Uri.parse(url));
+              return url;
+            },
+          ),
+        ),
+      );
+      final player = tester.widget<Video>(find.byType(Video)).controller.player;
+      final deadline = Stopwatch()..start();
+      while (sessions.length < 2 || player.state.width != 48 ||
+          player.state.position.inMilliseconds == 0) {
+        if (deadline.elapsed > const Duration(seconds: 30)) {
+          fail('CENC produced no decoded frame');
+        }
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      final uri = Uri.parse(player.state.playlist.medias.single.uri);
+      expect(uri.scheme, 'http');
+      expect(uri.host, '127.0.0.1');
+      expect(uri, sessions.last);
+      expect(uri, isNot(sessions.first));
+      expect(await (player.platform as NativePlayer).getProperty('cache-on-disk'), 'no');
+      final client = HttpClient()..findProxy = (_) => 'DIRECT';
+      addTearDown(() => client.close(force: true));
+      Future<int> status(Uri uri) async {
+        final response = await (await client.headUrl(uri)).close();
+        await response.drain<void>();
+        return response.statusCode;
+      }
+      expect(await status(sessions.first), 404);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+      final closing = Stopwatch()..start();
+      while (await status(uri) != 404) {
+        if (closing.elapsed > const Duration(seconds: 5)) fail('Playback session still open');
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      await library.pendingWrites;
+    });
+  }
   if (const bool.fromEnvironment('SABLEEN_VERIFY_PUBLISHER_STREAM')) {
     for (final catalogId in ['7706512650816982040', '7701935931787316286']) {
       testWidgets(
@@ -189,7 +266,6 @@ void main() {
         );
         final record = drama.episodes.singleWhere((e) => e.sha256 == hash);
         expect(record.isPreview, isTrue);
-        final available = await offlinePath(record);
         await tester.pumpWidget(
           MaterialApp(
             locale: hans,
@@ -198,6 +274,8 @@ void main() {
             home: Home(library: library, preferences: Preferences(disk)),
           ),
         );
+        await tester.pumpAndSettle();
+        await tester.tap(find.widgetWithText(ChoiceChip, '全部'));
         await tester.pumpAndSettle();
         final title = find.text(drama.title);
         await tester.scrollUntilVisible(
@@ -258,7 +336,7 @@ void main() {
         );
         expect(
           player.state.playlist.medias.single.uri,
-          Media(available ?? record.url).uri,
+          Media(record.url).uri,
         );
         await verifyOutput();
         await tester.sendKeyEvent(LogicalKeyboardKey.space);
@@ -362,6 +440,8 @@ void main() {
       expect(find.byType(Home), findsOneWidget);
       expect(library.publishers.values.toSet(), Publisher.values.toSet());
       if (unavailable == null) return;
+      await tester.tap(find.widgetWithText(ChoiceChip, '全部'));
+      await tester.pumpAndSettle();
       final title = find.text(unavailable.title);
       await tester.scrollUntilVisible(
         title,
@@ -660,7 +740,7 @@ void main() {
       final firstPosition = player().state.position.inMilliseconds;
       expect(
         player().state.playlist.medias.single.uri,
-        endsWith('${episode.sha256}.mp4'),
+        Media(await playbackUrl(episode)).uri,
       );
       expect(
         firstPosition,

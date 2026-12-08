@@ -6,7 +6,10 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart' show rootBundle;
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'discovery.dart';
+import 'src/rust/api/discovery.dart';
 import 'src/rust/api/library.dart';
+import 'src/rust/api/theater.dart';
 import 'episode_media.dart';
 import 'hongguo_guest.dart';
 import 'publisher_sources.dart';
@@ -21,9 +24,42 @@ class Library extends ChangeNotifier {
   static const _favoritesKey = 'favorites.v1';
   final _favorites = ValueNotifier<Set<String>>(const {});
   ValueListenable<Set<String>> get favorites => _favorites;
+  static const _searchesKey = 'searches.v1';
+  final _searches = ValueNotifier<List<String>>(const []);
+  ValueListenable<List<String>> get recentSearches => _searches;
+  Future<void> _searchWrites = Future.value();
   Future<void> _favoriteWrites = Future.value();
   bool _favoritesUnreadable = false;
   final _random = Random();
+  static const _discoveryKey = 'discovery.public.v1';
+  final _online = <String, PublicTitle>{};
+  Map<String, String> _descriptions = const {};
+  final _cast = <String, List<PublicCastMember>>{};
+  List<String> _popular = const [];
+  int? chartsUpdated;
+  Future<bool>? _refreshingCharts;
+  bool isOnlineTitle(String id) =>
+      _online.containsKey(id) && !posters.containsKey(id);
+  String? descriptionFor(Drama drama) =>
+      _descriptions[catalogId(drama.id)] ?? _online[drama.id]?.description;
+  Future<List<PublicCastMember>> castFor(Drama drama) async {
+    final id = catalogId(drama.id);
+    if (!RegExp(r'^\d{1,30}$').hasMatch(id)) return const [];
+    if (_cast[id] case final saved?) return saved;
+    final credits = await loadPublicCast(id);
+    if (_cast.length >= 32 && !_cast.containsKey(id)) {
+      _cast.remove(_cast.keys.first);
+    }
+    return _cast[id] = credits;
+  }
+
+  List<Drama> get catalog => [
+    ...dramas,
+    for (final id in _popular)
+      if (isOnlineTitle(id)) ?byId[id],
+    for (final id in favorites.value)
+      if (isOnlineTitle(id) && !_popular.contains(id)) ?byId[id],
+  ];
   List<Drama> dramas = const [];
   List<Drama> downloadCatalog = const [];
   List<Progress> history = const [];
@@ -31,6 +67,7 @@ class Library extends ChangeNotifier {
   Map<String, Publisher> publishers = const {};
   Map<String, String> posters = const {};
   HongguoGuestPages guestPages = const HongguoGuestPages.empty();
+  HongguoGuestPages _bundledGuestPages = const HongguoGuestPages.empty();
   Map<String, String> _catalogIds = const {};
   Map<String, List<Drama>> _editions = const {};
   String catalogId(String id) => _catalogIds[id] ?? id;
@@ -50,12 +87,17 @@ class Library extends ChangeNotifier {
   Future<void> get pendingWrites => _writes;
 
   Future<void> restore() async {
+    _online.clear();
+    _descriptions = const {};
+    _popular = const [];
+    chartsUpdated = null;
     final titles = <String, Drama>{};
     final origins = <String, Publisher>{};
     final covers = <String, String>{};
     final catalogs = <List<Drama>>[];
     final previousCuts = <Drama>[];
-    guestPages = await HongguoGuestPages.load();
+    _bundledGuestPages = await HongguoGuestPages.load();
+    guestPages = _bundledGuestPages;
     final supplemental = kIsWeb
         ? const <Drama>[]
         : await parseCatalog(
@@ -127,6 +169,8 @@ class Library extends ChangeNotifier {
     downloadCatalog = [...previousCuts, ...titles.values];
     posters = covers;
     await restoreFavorites();
+    await _restoreSearches();
+    await _restoreCharts();
     await _writes;
     try {
       final encoded = await disk.getString(_historyKey);
@@ -145,6 +189,154 @@ class Library extends ChangeNotifier {
     } catch (_) {
       historyDamaged = true;
     }
+  }
+
+  Future<void> _restoreSearches() async {
+    try {
+      final stored = await disk.getStringList(_searchesKey);
+      if (stored == null) return;
+      _searches.value = List.unmodifiable(
+        await updateSearchHistory(
+          history: stored,
+          action: SearchHistoryAction.add,
+          keyword: '',
+        ),
+      );
+    } catch (_) {
+      // Leave the search field usable if local storage is unavailable.
+    }
+  }
+
+  Future<void> changeSearches(
+    SearchHistoryAction action, [
+    String keyword = '',
+  ]) {
+    final operation = _searchWrites.then((_) async {
+      final next = await updateSearchHistory(
+        history: _searches.value,
+        action: action,
+        keyword: keyword,
+      );
+      if (listEquals(next, _searches.value)) return;
+      await disk.setStringList(_searchesKey, next);
+      _searches.value = List.unmodifiable(next);
+    });
+    _searchWrites = operation.then<void>((_) {}, onError: (Object _) {});
+    return operation;
+  }
+
+  Future<void> _restoreCharts() async {
+    try {
+      final cached = await disk.getString(_discoveryKey);
+      if (cached != null) {
+        final charts = await decodePublicCharts(json: cached);
+        _applyCharts(charts);
+      }
+    } catch (_) {
+      // A fresh request can replace an unreadable discovery cache.
+    }
+    final saved = await Future.wait(
+      favorites.value.map((id) async {
+        if (byId.containsKey(id)) return null;
+        try {
+          final record = await disk.getString('$_discoveryKey.favorite.$id');
+          if (record == null) return null;
+          final charts = await decodePublicCharts(json: record);
+          return charts.titles.where((title) => title.id == id).singleOrNull;
+        } catch (_) {
+          return null;
+        }
+      }),
+    );
+    final titles = saved.nonNulls.toList();
+    if (titles.isNotEmpty) _addOnlineTitles(titles);
+  }
+
+  Future<bool> refreshCharts() => _refreshingCharts ??= _fetchCharts()
+      .whenComplete(() => _refreshingCharts = null);
+
+  Future<bool> _fetchCharts() async {
+    try {
+      final payload = await loadPublicCharts();
+      final charts = await decodePublicCharts(json: payload);
+      _applyCharts(charts);
+      await disk.setString(_discoveryKey, payload).catchError((Object _) {});
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  void _applyCharts(PublicCharts charts) {
+    chartsUpdated = charts.updated;
+    _descriptions = {
+      for (final title in charts.titles) title.id: ?title.description,
+    };
+    _popular = charts.titles.map((title) => title.id).toList();
+    final retained = {..._popular, ...favorites.value};
+    for (final id
+        in _online.keys.where((id) => !retained.contains(id)).toList()) {
+      _online.remove(id);
+      byId.remove(id);
+      publishers.remove(id);
+    }
+    guestPages = _bundledGuestPages.withSeries({
+      for (final title in charts.titles)
+        if (posters.containsKey(title.id)) title.id: _chartGuestPages(title),
+    });
+    _addOnlineTitles(charts.titles);
+  }
+
+  Map<String, Uri> _chartGuestPages(PublicTitle title) {
+    final bundled = posters.containsKey(title.id)
+        ? byId[title.id]?.publishedIds
+        : null;
+    final keys = title.guestKeys;
+    final aligned =
+        bundled != null &&
+        title.episodeCount == bundled.length &&
+        keys.length <= bundled.length &&
+        keys.indexed.any((entry) {
+          final (index, key) = entry;
+          final recorded = _bundledGuestPages.episode(title.id, bundled[index]);
+          return key.startsWith('v1_') && recorded?.pathSegments.last == key;
+        });
+    return {
+      for (final (index, key) in keys.indexed)
+        if (bundled == null ||
+            index < bundled.length &&
+                (index == 0 ||
+                    key == bundled[index] ||
+                    aligned && key.startsWith('v1_')))
+          (bundled?[index] ?? key): Uri.https(
+            'hongguoduanju.com',
+            '/player/${title.id}${index == 0 ? '' : '/$key'}',
+          ),
+    };
+  }
+
+  void _addOnlineTitles(List<PublicTitle> titles) {
+    final current = {...byId};
+    final origins = {...publishers};
+    for (final title in titles) {
+      if (posters.containsKey(title.id)) continue;
+      _online[title.id] = title;
+      current[title.id] = Drama(
+        id: title.id,
+        title: title.title,
+        tags: title.tags,
+        cover: title.cover,
+        episodeCount: title.episodeCount,
+        publishedIds: title.guestKeys,
+        episodes: const [],
+      );
+      origins[title.id] = title.comic ? Publisher.comic : Publisher.hongguo;
+    }
+    byId = current;
+    publishers = origins;
+    guestPages = guestPages.withSeries({
+      for (final title in _online.values) title.id: _chartGuestPages(title),
+    });
   }
 
   Future<void> _readFavorites() async {
@@ -170,9 +362,26 @@ class Library extends ChangeNotifier {
     final write = _favoriteWrites.then((_) async {
       if (_favoritesUnreadable) await _readFavorites();
       final next = Set<String>.of(_favorites.value);
-      if (!next.remove(id)) next.add(id);
+      final removed = next.remove(id);
+      if (!removed) {
+        next.add(id);
+        if (_online[id] case final title?) {
+          await disk.setString(
+            '$_discoveryKey.favorite.$id',
+            jsonEncode({
+              'updated': chartsUpdated ?? 1,
+              'titles': [chartRecord(title)],
+            }),
+          );
+        }
+      }
       await disk.setString(_favoritesKey, jsonEncode(next.toList()));
       _favorites.value = Set.unmodifiable(next);
+      if (removed && _online.containsKey(id)) {
+        await disk
+            .remove('$_discoveryKey.favorite.$id')
+            .catchError((Object _) {});
+      }
     });
     _favoriteWrites = write.then<void>((_) {}, onError: (Object _) {});
     return write;
@@ -217,11 +426,13 @@ class Library extends ChangeNotifier {
   }
 
   Future<List<Drama>> ranked() async {
-    if (!history.any((entry) => entry.watchedMs > 0)) {
-      return List<Drama>.of(dramas)..shuffle(_random);
-    }
-    final ids = await recommendations(
-      candidates: [for (final d in dramas) Candidate(id: d.id, tags: d.tags)],
+    final candidates = catalog;
+    final ids = await discoverTitles(
+      candidates: [
+        for (final d in candidates) Candidate(id: d.id, tags: d.tags),
+      ],
+      popular: _popular.isEmpty ? [for (final d in dramas) d.id] : _popular,
+      seed: _random.nextInt(0x7fffffff),
       entries: [
         for (final p in history)
           if (_catalogIds[p.drama] case final id?)

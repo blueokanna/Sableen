@@ -1,13 +1,13 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 import 'package:material_ui/material_ui.dart';
 
 import 'design.dart';
 import 'drama_shelf.dart';
 import 'episode_media.dart';
 import 'episode_picker.dart';
+import 'hongguo_guest.dart';
 import 'library.dart';
 import 'offline.dart';
 import 'playback.dart';
@@ -15,6 +15,7 @@ import 'playback_window.dart';
 import 'player_sheet.dart';
 import 'preferences.dart';
 import 'src/rust/api/library.dart';
+import 'src/rust/api/theater.dart';
 import 'theater_navigation.dart';
 
 enum _Filter { all, recommended, live, comic }
@@ -27,18 +28,46 @@ class Home extends StatefulWidget {
   State<Home> createState() => _HomeState();
 }
 
-class _HomeState extends State<Home> {
+class _HomeState extends State<Home> with WidgetsBindingObserver {
   int tab = 0;
-  _Filter filter = _Filter.all;
+  _Filter filter = _Filter.recommended;
   bool onlyFavorites = false;
   final search = TextEditingController();
   String query = '';
   Future<List<Drama>>? ranked;
   bool enteringTheater = false;
+  bool refreshing = false;
+  bool refreshFailed = false;
+  Timer? chartTimer;
+  DateTime? lastRefresh;
   Library get library => widget.library;
 
   @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    ranked = library.ranked();
+    unawaited(_refreshCharts());
+    chartTimer = Timer.periodic(const Duration(minutes: 5), (_) {
+      if (WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
+        unawaited(_refreshCharts());
+      }
+    });
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed &&
+        DateTime.now().difference(lastRefresh ?? DateTime(2000)).inMinutes >=
+            5) {
+      unawaited(_refreshCharts());
+    }
+  }
+
+  @override
   void dispose() {
+    chartTimer?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
     search.dispose();
     super.dispose();
   }
@@ -48,14 +77,103 @@ class _HomeState extends State<Home> {
     if (value == _Filter.recommended) ranked = library.ranked();
   });
 
+  Future<void> _changeSearches(
+    SearchHistoryAction action, [
+    String text = '',
+  ]) async {
+    try {
+      await library.changeSearches(action, text);
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(context.zh('搜索记录未能保存', '搜尋紀錄未能儲存'))),
+      );
+    }
+  }
+
+  void _submitSearch(String value) {
+    final keyword = value.trim();
+    search.text = keyword;
+    setState(() => query = keyword.toLowerCase());
+    FocusManager.instance.primaryFocus?.unfocus();
+    unawaited(_changeSearches(SearchHistoryAction.add, keyword));
+  }
+
+  Future<void> _showSearches() async {
+    final selected = await showDialog<String>(
+      context: context,
+      builder: (context) => ValueListenableBuilder<List<String>>(
+        valueListenable: library.recentSearches,
+        builder: (context, items, _) => AlertDialog(
+          title: Text(context.zh('最近搜索', '最近搜尋')),
+          content: items.isEmpty
+              ? Text(context.zh('还没有搜索记录', '還沒有搜尋紀錄'))
+              : SizedBox(
+                  width: 360,
+                  height: 320,
+                  child: ListView.builder(
+                    itemCount: items.length,
+                    itemBuilder: (context, i) => ListTile(
+                      title: Text(items[i]),
+                      onTap: () => Navigator.pop(context, items[i]),
+                      trailing: IconButton(
+                        tooltip: context.zh('删除 ${items[i]}', '刪除 ${items[i]}'),
+                        icon: const Icon(Icons.close_rounded),
+                        onPressed: () => _changeSearches(
+                          SearchHistoryAction.remove,
+                          items[i],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+          actions: [
+            if (items.isNotEmpty)
+              TextButton(
+                onPressed: () => _changeSearches(SearchHistoryAction.clear),
+                child: Text(context.zh('清空', '清空')),
+              ),
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: Text(context.zh('关闭', '關閉')),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (selected != null && mounted) _submitSearch(selected);
+  }
+
+  Future<void> _refreshCharts() async {
+    if (refreshing) return;
+    setState(() => refreshing = true);
+    lastRefresh = DateTime.now();
+    final success = await library.refreshCharts();
+    if (!mounted) return;
+    setState(() {
+      refreshing = false;
+      refreshFailed = !success;
+      if (success) ranked = library.ranked();
+    });
+  }
+
   Future<void> _watch(
     Drama drama,
     ImageProvider? poster, [
     Episode? selected,
+    bool preferOffline = false,
   ]) async {
     if (enteringTheater) return;
     enteringTheater = true;
     try {
+      if (library.isOnlineTitle(drama.id) &&
+          !library.guestPages.hasEpisodes(drama.id)) {
+        await openHongguoGuestPage(
+          context,
+          Uri.https('hongguoduanju.com', '/detail', {'series_id': drama.id}),
+        );
+        return;
+      }
       var episode = drama.startingIndex(
         selectedId: selected?.id,
         last: library.latestPlayable(drama),
@@ -71,6 +189,8 @@ class _HomeState extends State<Home> {
             editionsFor: library.editionsFor,
             history: library.history,
             guestPages: library.guestPages,
+            descriptionFor: library.descriptionFor,
+            castFor: library.castFor,
           ),
         );
         if (!mounted || choice == null) return;
@@ -88,7 +208,7 @@ class _HomeState extends State<Home> {
             await setPhoneOrientation(PhoneOrientation.automatic);
           }
         } else {
-          unawaited(fullscreen);
+          fullscreen.ignore();
         }
         if (!mounted) return;
         await Navigator.push(
@@ -99,6 +219,7 @@ class _HomeState extends State<Home> {
               drama: drama,
               initial: initial,
               initialFile: selected,
+              preferOffline: preferOffline,
               poster: poster,
             ),
           ),
@@ -107,7 +228,12 @@ class _HomeState extends State<Home> {
         if (mounted && playbackOnPhone(context)) {
           await setPhoneOrientation(PhoneOrientation.portrait);
         }
-        await setTheaterFullscreen(false);
+        final exit = setTheaterFullscreen(false);
+        if (kIsWeb) {
+          exit.ignore();
+        } else {
+          await exit;
+        }
       }
     } finally {
       enteringTheater = false;
@@ -132,7 +258,10 @@ class _HomeState extends State<Home> {
         ],
       ),
     );
-    if (ok == true) await library.clearHistory();
+    if (ok == true) {
+      await library.clearHistory();
+      if (mounted) setState(() => ranked = library.ranked());
+    }
   }
 
   List<Drama> _results(Iterable<Drama> titles) => titles
@@ -161,13 +290,26 @@ class _HomeState extends State<Home> {
       leading: const Icon(Icons.search_rounded),
       hintText: context.zh('搜索剧名或题材', '搜尋劇名或題材'),
       onChanged: (s) => setState(() => query = s.trim().toLowerCase()),
+      onSubmitted: _submitSearch,
+      trailing: [
+        IconButton(
+          tooltip: context.zh('最近搜索', '最近搜尋'),
+          icon: const Icon(Icons.manage_search_rounded),
+          onPressed: _showSearches,
+        ),
+      ],
     );
     Widget shelf(List<Drama> items) => DramaShelf(
       library: library,
       columns: widget.preferences.columns,
       titles: items,
       history: history,
-      onOpen: _watch,
+      onOpen: (drama, poster, episode) {
+        if (!history && query.isNotEmpty) {
+          unawaited(_changeSearches(SearchHistoryAction.add, search.text));
+        }
+        unawaited(_watch(drama, poster, episode));
+      },
       emptyText: history
           ? context.zh('还没有观看记录', '還沒有觀看紀錄')
           : onlyFavorites
@@ -218,6 +360,25 @@ class _HomeState extends State<Home> {
                   ),
                 ),
                 if (wide && !history) SizedBox(width: 300, child: searchField),
+                if (!history)
+                  IconButton(
+                    tooltip: refreshing
+                        ? context.zh('正在刷新榜单', '正在重新整理榜單')
+                        : refreshFailed
+                        ? context.zh('榜单未更新，点击重试', '榜單未更新，點選重試')
+                        : context.zh('刷新热榜', '重新整理熱門榜單'),
+                    icon: const Icon(Icons.refresh_rounded),
+                    onPressed: refreshing ? null : _refreshCharts,
+                  ),
+                if (!history)
+                  IconButton(
+                    tooltip: context.zh('红果官网登录', '紅果官網登入'),
+                    icon: const Icon(Icons.account_circle_outlined),
+                    onPressed: () => openHongguoGuestPage(
+                      context,
+                      Uri.https('hongguoduanju.com', '/'),
+                    ),
+                  ),
                 if (!history)
                   IconButton(
                     tooltip: widget.preferences.columns == 2
@@ -313,7 +474,7 @@ class _HomeState extends State<Home> {
                   for (final p in library.history)
                     if (seen.add(p.drama)) ?library.byId[p.drama],
                 ])
-              : filter == _Filter.recommended
+              : filter == _Filter.recommended && query.isEmpty && !onlyFavorites
               ? FutureBuilder<List<Drama>>(
                   future: ranked,
                   builder: (context, snapshot) {
@@ -335,7 +496,7 @@ class _HomeState extends State<Home> {
                     return shelf(_results(snapshot.requireData));
                   },
                 )
-              : shelf(_results(library.dramas)),
+              : shelf(_results(library.catalog)),
         ),
       ],
     );
@@ -357,7 +518,7 @@ class _HomeState extends State<Home> {
         ),
         2 => downloadsPage(
           library.downloadCatalog,
-          (d, e) => _watch(library.byId[d.id] ?? d, null, e),
+          (d, e) => _watch(library.byId[d.id] ?? d, null, e, true),
         ),
         _ => Settings(widget.preferences),
       };

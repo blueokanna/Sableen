@@ -3,7 +3,10 @@
 
 // ignore_for_file: unused_import, unused_element, unnecessary_import, duplicate_ignore, invalid_use_of_internal_member, annotate_overrides, non_constant_identifier_names, curly_braces_in_flow_control_structures, prefer_const_literals_to_create_immutables, unused_field
 
+import 'api/discovery.dart';
 import 'api/library.dart';
+import 'api/media.dart';
+import 'api/theater.dart';
 
 import 'dart:async';
 import 'dart:convert';
@@ -34,16 +37,25 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   Candidate dco_decode_candidate(dynamic raw);
 
   @protected
+  DanmakuCue dco_decode_danmaku_cue(dynamic raw);
+
+  @protected
   Drama dco_decode_drama(dynamic raw);
 
   @protected
   Episode dco_decode_episode(dynamic raw);
 
   @protected
+  int dco_decode_i_32(dynamic raw);
+
+  @protected
   List<String> dco_decode_list_String(dynamic raw);
 
   @protected
   List<Candidate> dco_decode_list_candidate(dynamic raw);
+
+  @protected
+  List<DanmakuCue> dco_decode_list_danmaku_cue(dynamic raw);
 
   @protected
   List<Drama> dco_decode_list_drama(dynamic raw);
@@ -59,6 +71,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<Progress> dco_decode_list_progress(dynamic raw);
+
+  @protected
+  List<PublicCastMember> dco_decode_list_public_cast_member(dynamic raw);
+
+  @protected
+  List<PublicTitle> dco_decode_list_public_title(dynamic raw);
 
   @protected
   List<VideoEncoding> dco_decode_list_video_encoding(dynamic raw);
@@ -77,6 +95,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   Progress dco_decode_progress(dynamic raw);
+
+  @protected
+  PublicCastMember dco_decode_public_cast_member(dynamic raw);
+
+  @protected
+  PublicCharts dco_decode_public_charts(dynamic raw);
+
+  @protected
+  PublicTitle dco_decode_public_title(dynamic raw);
+
+  @protected
+  SearchHistoryAction dco_decode_search_history_action(dynamic raw);
 
   @protected
   int dco_decode_u_32(dynamic raw);
@@ -103,16 +133,25 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   Candidate sse_decode_candidate(SseDeserializer deserializer);
 
   @protected
+  DanmakuCue sse_decode_danmaku_cue(SseDeserializer deserializer);
+
+  @protected
   Drama sse_decode_drama(SseDeserializer deserializer);
 
   @protected
   Episode sse_decode_episode(SseDeserializer deserializer);
 
   @protected
+  int sse_decode_i_32(SseDeserializer deserializer);
+
+  @protected
   List<String> sse_decode_list_String(SseDeserializer deserializer);
 
   @protected
   List<Candidate> sse_decode_list_candidate(SseDeserializer deserializer);
+
+  @protected
+  List<DanmakuCue> sse_decode_list_danmaku_cue(SseDeserializer deserializer);
 
   @protected
   List<Drama> sse_decode_list_drama(SseDeserializer deserializer);
@@ -128,6 +167,14 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<Progress> sse_decode_list_progress(SseDeserializer deserializer);
+
+  @protected
+  List<PublicCastMember> sse_decode_list_public_cast_member(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<PublicTitle> sse_decode_list_public_title(SseDeserializer deserializer);
 
   @protected
   List<VideoEncoding> sse_decode_list_video_encoding(
@@ -152,6 +199,20 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   Progress sse_decode_progress(SseDeserializer deserializer);
 
   @protected
+  PublicCastMember sse_decode_public_cast_member(SseDeserializer deserializer);
+
+  @protected
+  PublicCharts sse_decode_public_charts(SseDeserializer deserializer);
+
+  @protected
+  PublicTitle sse_decode_public_title(SseDeserializer deserializer);
+
+  @protected
+  SearchHistoryAction sse_decode_search_history_action(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   int sse_decode_u_32(SseDeserializer deserializer);
 
   @protected
@@ -162,9 +223,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   VideoEncoding sse_decode_video_encoding(SseDeserializer deserializer);
-
-  @protected
-  int sse_decode_i_32(SseDeserializer deserializer);
 
   @protected
   void sse_encode_String(String self, SseSerializer serializer);
@@ -179,10 +237,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_candidate(Candidate self, SseSerializer serializer);
 
   @protected
+  void sse_encode_danmaku_cue(DanmakuCue self, SseSerializer serializer);
+
+  @protected
   void sse_encode_drama(Drama self, SseSerializer serializer);
 
   @protected
   void sse_encode_episode(Episode self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_i_32(int self, SseSerializer serializer);
 
   @protected
   void sse_encode_list_String(List<String> self, SseSerializer serializer);
@@ -190,6 +254,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_candidate(
     List<Candidate> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_danmaku_cue(
+    List<DanmakuCue> self,
     SseSerializer serializer,
   );
 
@@ -210,6 +280,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_list_progress(List<Progress> self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_list_public_cast_member(
+    List<PublicCastMember> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_public_title(
+    List<PublicTitle> self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_list_video_encoding(
@@ -236,6 +318,24 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_progress(Progress self, SseSerializer serializer);
 
   @protected
+  void sse_encode_public_cast_member(
+    PublicCastMember self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_public_charts(PublicCharts self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_public_title(PublicTitle self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_search_history_action(
+    SearchHistoryAction self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_u_32(int self, SseSerializer serializer);
 
   @protected
@@ -246,9 +346,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_video_encoding(VideoEncoding self, SseSerializer serializer);
-
-  @protected
-  void sse_encode_i_32(int self, SseSerializer serializer);
 }
 
 // Section: wire_class

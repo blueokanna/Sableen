@@ -63,7 +63,8 @@ class DramaShelf extends StatelessWidget {
           itemBuilder: (context, index) {
             final listed = titles[index];
             final drama = history ? listed : library.guestEdition(listed);
-            final origin = library.publishers[drama.id]!;
+            final online = library.isOnlineTitle(drama.id);
+            final origin = library.publishers[drama.id];
             final progress = history ? library.latest(drama.id) : null;
             final start = drama.startingIndex(
               last: history ? progress : library.latestPlayable(drama),
@@ -76,7 +77,7 @@ class DramaShelf extends StatelessWidget {
                 ? drama.episodes.where((e) => e.isPreview).firstOrNull
                 : null;
             final coverage =
-                count == 0 && library.guestPages.hasEpisodes(drama.id)
+                online || count == 0 && library.guestPages.hasEpisodes(drama.id)
                 ? context.zh('官网观看', '官網觀看')
                 : total == null
                 ? '正片 $count 集'
@@ -94,11 +95,19 @@ class DramaShelf extends StatelessWidget {
                 (posterWidth * MediaQuery.devicePixelRatioOf(context) / 32)
                     .ceil() *
                 32;
-            final image = ResizeImage(
-              AssetImage(library.posters[drama.id]!),
-              width: pixels.clamp(32, 560),
-              policy: ResizeImagePolicy.fit,
-            );
+            final asset = library.posters[drama.id];
+            final ImageProvider image = asset != null
+                ? ResizeImage(
+                    AssetImage(asset),
+                    width: pixels.clamp(32, 560),
+                    policy: ResizeImagePolicy.fit,
+                  )
+                : drama.cover == null
+                ? const AssetImage('assets/brand/sableen.png')
+                : NetworkImage(
+                    drama.cover!,
+                    webHtmlElementStrategy: WebHtmlElementStrategy.fallback,
+                  );
             final cover = ClipRRect(
               borderRadius: BorderRadius.circular(horizontal ? 0 : 12),
               child: Image(

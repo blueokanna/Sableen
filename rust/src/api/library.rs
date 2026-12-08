@@ -18,6 +18,8 @@ pub struct VideoEncoding {
     pub url: String,
     pub bytes: u32,
     pub sha256: String,
+    #[nextjson(rename = "clearKeyUrl")]
+    pub clear_key_url: Option<String>,
 }
 
 #[derive(Clone, Debug, NsonDeserialize)]
@@ -25,14 +27,16 @@ pub struct Episode {
     pub id: String,
     pub title: String,
     pub url: String,
+    #[nextjson(rename = "clearKeyUrl")]
+    pub clear_key_url: Option<String>,
     pub page: Option<String>,
     pub bytes: Option<u32>,
     pub sha256: Option<String>,
     pub mirrors: Option<Vec<String>>,
     pub encodings: Option<Vec<VideoEncoding>>,
-    #[serde(rename = "durationMs")]
+    #[nextjson(rename = "durationMs")]
     pub duration_ms: Option<u32>,
-    #[serde(rename = "listedMs")]
+    #[nextjson(rename = "listedMs")]
     pub listed_ms: Option<u32>,
 }
 
@@ -156,13 +160,17 @@ fn valid_encodings(ep: &Episode, files: &[VideoEncoding]) -> bool {
             f.width > 0
                 && f.height > 0
                 && valid_address(&f.url)
+                && f.clear_key_url.as_deref().is_none_or(valid_address)
                 && valid_digest(&f.sha256, f.bytes)
                 && sizes.insert((f.width, f.height))
                 && hashes.insert(&f.sha256)
                 && urls.insert(&f.url)
         })
         && files.iter().any(|f| {
-            f.url == ep.url && Some(&f.sha256) == ep.sha256.as_ref() && Some(f.bytes) == ep.bytes
+            f.url == ep.url
+                && Some(&f.sha256) == ep.sha256.as_ref()
+                && Some(f.bytes) == ep.bytes
+                && f.clear_key_url == ep.clear_key_url
         })
 }
 
@@ -232,6 +240,10 @@ pub fn parse_catalog(bytes: Vec<u8>) -> Result<Vec<Drama>, String> {
                 || !valid_text(&ep.title, 384)
                 || ep.duration_ms == Some(0)
                 || !valid_address(&ep.url)
+                || ep
+                    .clear_key_url
+                    .as_ref()
+                    .is_some_and(|url| !valid_address(url) || ep.bytes.is_none())
                 || ep.mirrors.as_ref().is_some_and(|urls| {
                     urls.len() > 3
                         || urls.iter().enumerate().any(|(index, url)| {
@@ -325,9 +337,23 @@ pub fn recommendations(
     entries: Vec<Progress>,
     now: u32,
 ) -> Vec<String> {
+    let mut scores = recommendation_scores(&candidates, &entries, now, 1.0);
+    scores.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+    scores
+        .into_iter()
+        .map(|(_, i)| std::mem::take(&mut candidates[i].id))
+        .collect()
+}
+
+fn recommendation_scores(
+    candidates: &[Candidate],
+    entries: &[Progress],
+    now: u32,
+    tag_baseline: f64,
+) -> Vec<(f64, usize)> {
     let mut evidence: HashMap<&str, f64> = HashMap::new();
     let half_life = Duration::days(21).as_seconds_f64();
-    for p in &entries {
+    for p in entries {
         if p.watched_ms == 0 || p.duration_ms == 0 {
             continue;
         }
@@ -337,14 +363,14 @@ pub fn recommendations(
         *evidence.entry(&p.drama).or_default() += fraction * (-age / half_life).exp2();
     }
     let mut weights: HashMap<&str, f64> = HashMap::new();
-    for c in &candidates {
+    for c in candidates {
         if let Some(mass) = evidence.get(c.id.as_str()) {
             for tag in &c.tags {
                 *weights.entry(tag).or_default() += mass / c.tags.len() as f64;
             }
         }
     }
-    let mut scores: Vec<_> = candidates
+    candidates
         .iter()
         .enumerate()
         .filter(|(_, c)| !evidence.contains_key(c.id.as_str()))
@@ -352,15 +378,51 @@ pub fn recommendations(
             let score = c
                 .tags
                 .iter()
-                .map(|tag| 1.0 + weights.get(tag.as_str()).copied().unwrap_or_default())
+                .map(|tag| tag_baseline + weights.get(tag.as_str()).copied().unwrap_or_default())
                 .sum::<f64>()
                 / c.tags.len().max(1) as f64;
             (score, index)
         })
+        .collect()
+}
+
+pub fn discover_titles(
+    candidates: Vec<Candidate>,
+    entries: Vec<Progress>,
+    now: u32,
+    popular: Vec<String>,
+    seed: u32,
+) -> Vec<String> {
+    let positions: HashMap<_, _> = popular
+        .iter()
+        .enumerate()
+        .map(|(i, id)| (id.as_str(), i))
         .collect();
-    scores.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
-    scores
+    let mut state = seed.max(1);
+    let mut scored = recommendation_scores(&candidates, &entries, now, 0.0);
+    if scored.is_empty() {
+        scored.extend((0..candidates.len()).map(|i| (0.0, i)));
+    }
+    let mut ordered = scored
         .into_iter()
-        .map(|(_, i)| std::mem::take(&mut candidates[i].id))
+        .map(|(affinity, i)| {
+            let id = &candidates[i].id;
+            let popularity = positions.get(id.as_str());
+            let weight = popularity.map_or(1.0, |rank| 2.0 + 16.0 / (1.0 + *rank as f64 / 12.0));
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            let draw = (f64::from(state) + 1.0) / (f64::from(u32::MAX) + 2.0);
+            (affinity, popularity.is_some(), -draw.ln() / weight, i)
+        })
+        .collect::<Vec<_>>();
+    ordered.sort_unstable_by(|a, b| {
+        b.0.total_cmp(&a.0)
+            .then(b.1.cmp(&a.1))
+            .then(a.2.total_cmp(&b.2))
+    });
+    ordered
+        .into_iter()
+        .map(|(_, _, _, i)| candidates[i].id.clone())
         .collect()
 }

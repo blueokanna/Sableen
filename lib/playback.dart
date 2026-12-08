@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
+import 'danmaku.dart';
 import 'design.dart';
 import 'episode_media.dart';
 import 'episode_picker.dart';
@@ -14,10 +15,12 @@ import 'favorite_button.dart';
 import 'hongguo_guest.dart';
 import 'library.dart';
 import 'offline.dart';
+import 'player_open_web.dart' if (dart.library.io) 'player_open_native.dart';
 import 'player_sheet.dart';
 import 'playback_shortcuts.dart';
 import 'playback_window.dart';
 import 'src/rust/api/library.dart';
+import 'src/rust/api/media.dart';
 import 'video_quality.dart';
 
 bool _acceleratedTexture = true;
@@ -46,12 +49,16 @@ class Theater extends StatefulWidget {
     required this.drama,
     required this.initial,
     this.initialFile,
+    this.preferOffline = false,
+    this.openCenc = prepareCencPlayback,
     this.poster,
   });
   final Library library;
   final Drama drama;
   final int initial;
   final Episode? initialFile;
+  final bool preferOffline;
+  final Future<String?> Function(Episode, String?) openCenc;
   final ImageProvider? poster;
   @override
   State<Theater> createState() => _TheaterState();
@@ -73,20 +80,30 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
   bool choosingNext = false;
   bool showControls = true, smallWindow = false, supportsPip = false;
   bool landscape = false;
+  bool fill = false;
+  bool fullscreen = true;
+  bool changingFullscreen = false;
+  bool choosingEpisode = false;
+  DanmakuSettings danmaku = const DanmakuSettings();
+  ({String url, DateTime requested, Future<String?> address})? prefetch;
   Timer? hideControls;
   int visibilityChange = 0;
   late final VoidCallback removePipListener;
+  late final VoidCallback removeFullscreenListener;
   double? dragging;
   double requested = 0;
   int? pendingStart;
   double swipeDistance = 0;
   String? localSource;
+  String? cencSource;
+  int openRevision = 0;
   late Episode episode;
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     removePipListener = observeBrowserPipExit(_refreshVisibility);
+    removeFullscreenListener = observeBrowserFullscreen(_update);
     if (androidVideo) {
       displayChannel.setMethodCallHandler((call) async {
         if (call.method == 'pipChanged' && !closed) {
@@ -106,11 +123,12 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
         lifecycle == AppLifecycleState.hidden;
     index = widget.initial;
     drama = widget.drama;
+    episode = widget.initialFile ?? drama.episodes[index];
     playedInSession.add(drama.id);
     player = Player(
       configuration: const PlayerConfiguration(
         bufferSize: 16 * 1024 * 1024,
-        protocolWhitelist: ['https', 'tcp', 'tls', 'crypto', 'file'],
+        protocolWhitelist: ['http', 'https', 'tcp', 'tls', 'crypto', 'file'],
       ),
     );
     video = VideoController(
@@ -122,12 +140,6 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
       ),
     );
     subscriptions.addAll([
-      if (_androidEmulator)
-        player.stream.log.listen((log) {
-          if (log.level == 'error' || log.level == 'fatal') {
-            debugPrint('Media ${log.prefix}: ${log.text}');
-          }
-        }),
       player.stream.position.listen(_position),
       player.stream.duration.listen((_) {
         _resumeWhenReady();
@@ -184,14 +196,13 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
       }),
       player.stream.error.listen((error) {
         if (error.isNotEmpty && !closed) {
-          if (kDebugMode) debugPrint('Player reported: $error');
           failed = true;
           _cadence();
           _update();
         }
       }),
     ]);
-    unawaited(_open(index, file: widget.initialFile));
+    unawaited(_open(index, file: episode));
   }
 
   void _update() {
@@ -248,6 +259,58 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
     _reveal();
   }
 
+  bool get isFullscreen => browserFullscreen ?? fullscreen;
+
+  Future<void> _toggleFullscreen() async {
+    if (closed || smallWindow || changingFullscreen) return;
+    final enabled = !isFullscreen;
+    changingFullscreen = true;
+    try {
+      await setTheaterFullscreen(enabled);
+      fullscreen = enabled;
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(context.zh('无法切换全屏', '無法切換全螢幕'))),
+        );
+      }
+    } finally {
+      changingFullscreen = false;
+    }
+    if (mounted && !closed) {
+      _reveal();
+      _update();
+    }
+  }
+
+  Future<void> _showDanmaku() async {
+    final current = (drama.id, episode.id);
+    final choice = await showDialog<DanmakuSettings>(
+      context: context,
+      builder: (_) => DanmakuSettingsDialog(initial: danmaku),
+    );
+    if (choice != null &&
+        mounted &&
+        !closed &&
+        current == (drama.id, episode.id)) {
+      setState(() => danmaku = choice);
+    }
+  }
+
+  void _prefetchFollowing(int position, int duration) {
+    if (position < 1000 || duration <= 0 || duration - position > 30000) return;
+    final next = drama.nextEpisodeIndex(index);
+    if (next == null) return;
+    final file = drama.episodes[next];
+    if (!canPrefetchPlayback(file) || prefetch?.url == file.url) return;
+    prefetch = (
+      url: file.url,
+      requested: DateTime.now(),
+      address: playbackUrl(file)
+          .then<String?>((url) => url, onError: (Object _) => null),
+    );
+  }
+
   Future<void> _open(
     int next, {
     Drama? series,
@@ -256,7 +319,12 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
     bool play = true,
   }) async {
     if (closed) return;
+    final revision = ++openRevision;
+    bool current() => !closed && revision == openRevision;
     if (!opening && !completed) _save();
+    final existing = (drama.id, episode.id);
+    final prepared = prefetch;
+    prefetch = null;
     opening = true;
     mediaOpened = false;
     failed = false;
@@ -268,6 +336,9 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
     }
     index = next;
     episode = file ?? drama.episodes[index];
+    if (existing != (drama.id, episode.id)) {
+      danmaku = danmaku.withCues(const []);
+    }
     final stored = widget.library.latest(drama.id, episode.id);
     final prior =
         stored != null &&
@@ -286,22 +357,44 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
     _update();
     try {
       final old = localSource;
+      final oldCenc = cencSource;
+      cencSource = null;
       localSource = null;
       try {
         if (player.state.playlist.medias.isNotEmpty) await player.stop();
       } finally {
         releaseOfflinePath(old);
+        if (oldCenc != null) await closeCencPlayback(url: oldCenc);
       }
-      if (closed) return;
-      final local = await offlinePath(episode);
-      if (closed) {
+      if (!current()) return;
+      final local = widget.preferOffline ? await offlinePath(episode) : null;
+      if (!current()) {
         releaseOfflinePath(local);
         return;
       }
       localSource = local;
-      final source = local ?? await playbackUrl(episode);
-      if (closed) return;
-      await player.open(
+      final cenc = await widget.openCenc(episode, local);
+      if (!current()) {
+        if (cenc != null) await closeCencPlayback(url: cenc);
+        return;
+      }
+      cencSource = cenc;
+      String? ready;
+      if (local == null &&
+          prepared != null &&
+          prepared.url == episode.url &&
+          DateTime.now().difference(prepared.requested) <
+              const Duration(seconds: 45)) {
+        ready = await prepared.address.timeout(
+          const Duration(seconds: 2),
+          onTimeout: () => null,
+        );
+      }
+      if (!current()) return;
+      final source = cenc ?? local ?? ready ?? await playbackUrl(episode);
+      if (!current()) return;
+      await openPlayerMedia(
+        player,
         Media(
           source,
           start: !deferSeek && previous > 0
@@ -310,12 +403,18 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
         ),
         play: play && !background,
       );
+      if (!current()) return;
       mediaOpened = true;
       if (!closed && background) await player.pause();
     } catch (_) {
+      if (!current()) return;
+      final cenc = cencSource;
+      cencSource = null;
+      if (cenc != null) await closeCencPlayback(url: cenc);
+      if (!current()) return;
       failed = true;
     }
-    if (closed) return;
+    if (!current()) return;
     opening = false;
     _resumeWhenReady();
     _scheduleControls(player.state.playing);
@@ -507,9 +606,12 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
     hasBaseline = advancing;
     previous = ms;
     lastTick = now;
-    if (dragging == null && (timeline.value - ms).abs() >= 250) {
+    if (dragging == null &&
+        (timeline.value - ms).abs() >=
+            (danmaku.enabled && danmaku.cues.isNotEmpty ? 50 : 250)) {
       timeline.value = ms;
     }
+    if (advancing) _prefetchFollowing(ms, duration);
     if (now - lastWrite >= 10000) {
       _save();
       lastWrite = now;
@@ -605,6 +707,7 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
   void dispose() {
     closed = true;
     removePipListener();
+    removeFullscreenListener();
     hideControls?.cancel();
     if (androidVideo) displayChannel.setMethodCallHandler(null);
     _cadence();
@@ -616,7 +719,10 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
     }
     timeline.dispose();
     unawaited(
-      player.dispose().whenComplete(() => releaseOfflinePath(localSource)),
+      player.dispose().whenComplete(() async {
+        releaseOfflinePath(localSource);
+        if (cencSource case final url?) await closeCencPlayback(url: url);
+      }),
     );
     super.dispose();
   }
@@ -698,11 +804,8 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
         !smallWindow &&
         MediaQuery.orientationOf(context) == Orientation.portrait;
     final seasons = widget.library.seasonsFor(drama);
-    final naturalFrame =
-        smallWindow ||
-        landscape ||
-        (playbackOnPhone(context) &&
-            MediaQuery.orientationOf(context) == Orientation.landscape);
+    final width = player.state.width ?? 0;
+    final height = player.state.height ?? 0;
     final theater = RotatedBox(
       quarterTurns: rotate ? 1 : 0,
       child: Scaffold(
@@ -720,14 +823,12 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
             child: Stack(
               fit: StackFit.expand,
               children: [
-                Center(
-                  child: AspectRatio(
-                    aspectRatio:
-                        naturalFrame &&
-                            (player.state.height ?? 0) > 0 &&
-                            (player.state.width ?? 0) > 0
-                        ? player.state.width! / player.state.height!
-                        : 9 / 16,
+                FittedBox(
+                  fit: fill && !smallWindow ? BoxFit.cover : BoxFit.contain,
+                  clipBehavior: Clip.hardEdge,
+                  child: SizedBox(
+                    width: width > 0 && height > 0 ? width.toDouble() : 360,
+                    height: width > 0 && height > 0 ? height.toDouble() : 640,
                     child: surface,
                   ),
                 ),
@@ -749,6 +850,8 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
                     child: const SizedBox.expand(),
                   ),
                 if (!smallWindow) ...[
+                  if (danmaku.enabled && danmaku.cues.isNotEmpty)
+                    DanmakuOverlay(position: timeline, settings: danmaku),
                   GestureDetector(
                     behavior: HitTestBehavior.opaque,
                     excludeFromSemantics: true,
@@ -762,6 +865,7 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
                         key: const ValueKey('center-playback'),
                         behavior: HitTestBehavior.opaque,
                         onTap: _togglePlaying,
+                        onDoubleTap: _toggleFullscreen,
                         child: Semantics(
                           button: true,
                           label: player.state.playing
@@ -810,7 +914,9 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
                               padding: const EdgeInsets.all(8),
                               child: Column(
                                 children: [
-                                  Row(
+                                  OverflowBar(
+                                    alignment: MainAxisAlignment.end,
+                                    overflowAlignment: OverflowBarAlignment.end,
                                     children: [
                                       IconButton.filledTonal(
                                         tooltip: MaterialLocalizations.of(
@@ -822,7 +928,6 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
                                           Icons.arrow_back_rounded,
                                         ),
                                       ),
-                                      const Spacer(),
                                       FavoriteButton(
                                         library: widget.library,
                                         id: drama.id,
@@ -854,6 +959,46 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
                                         icon: const Icon(
                                           Icons.screen_rotation_outlined,
                                         ),
+                                      ),
+                                      IconButton.filledTonal(
+                                        tooltip: isFullscreen
+                                            ? context.zh('退出全屏', '退出全螢幕')
+                                            : context.zh('全屏播放', '全螢幕播放'),
+                                        onPressed: _toggleFullscreen,
+                                        icon: Icon(
+                                          isFullscreen
+                                              ? Icons.fullscreen_exit_rounded
+                                              : Icons.fullscreen_rounded,
+                                        ),
+                                      ),
+                                      PopupMenuButton<String>(
+                                        tooltip: context.zh('画面和弹幕', '畫面和彈幕'),
+                                        onSelected: (value) {
+                                          if (value == 'fit') {
+                                            setState(() => fill = !fill);
+                                          } else {
+                                            unawaited(_showDanmaku());
+                                          }
+                                        },
+                                        itemBuilder: (context) => [
+                                          PopupMenuItem(
+                                            value: 'fit',
+                                            child: Text(
+                                              fill
+                                                  ? context.zh(
+                                                      '显示完整画面',
+                                                      '顯示完整畫面',
+                                                    )
+                                                  : context.zh('铺满画面', '填滿畫面'),
+                                            ),
+                                          ),
+                                          PopupMenuItem(
+                                            value: 'comments',
+                                            child: Text(
+                                              context.zh('弹幕设置', '彈幕設定'),
+                                            ),
+                                          ),
+                                        ],
                                       ),
                                       if (supportsPip)
                                         IconButton.filledTonal(
@@ -1001,6 +1146,12 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
       onToggle: _togglePlaying,
       onEpisode: _stepEpisode,
       onSeek: _seekBy,
+      onFullscreen: _toggleFullscreen,
+      onPicker: () {
+        if (!choosingEpisode && !opening && !seeking) {
+          _selectEpisode(rotate);
+        }
+      },
       child: theater,
     );
   }
@@ -1009,21 +1160,37 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
     bool rotated, {
     bool selectSeasonFirst = false,
   }) async {
+    if (choosingEpisode) return;
+    choosingEpisode = true;
     final series = drama;
     final picked = await showPlayerSheet<EpisodeChoice>(
       context: context,
       rotated: rotated,
       sidePanel: true,
-      builder: (_) => EpisodePicker(
-        drama: series,
-        current: index,
-        seasons: widget.library.seasonsFor(series),
-        editionsFor: widget.library.editionsFor,
-        history: widget.library.history,
-        guestPages: widget.library.guestPages,
-        selectSeasonFirst: selectSeasonFirst,
+      builder: (context) => CallbackShortcuts(
+        bindings: {
+          const SingleActivator(
+            LogicalKeyboardKey.keyJ,
+            includeRepeats: false,
+          ): () =>
+              Navigator.maybePop(context),
+        },
+        child: Focus(
+          autofocus: true,
+          child: EpisodePicker(
+            drama: series,
+            current: index,
+            seasons: widget.library.seasonsFor(series),
+            editionsFor: widget.library.editionsFor,
+            history: widget.library.history,
+            guestPages: widget.library.guestPages,
+            descriptionFor: widget.library.descriptionFor,
+            castFor: widget.library.castFor,
+            selectSeasonFirst: selectSeasonFirst,
+          ),
+        ),
       ),
-    );
+    ).whenComplete(() => choosingEpisode = false);
     if (!closed &&
         !opening &&
         !choosingNext &&

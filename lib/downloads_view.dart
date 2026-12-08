@@ -6,6 +6,9 @@ import 'download_web_queue.dart' if (dart.library.io) 'download_queue.dart';
 import 'download_status.dart';
 import 'player_sheet.dart';
 import 'src/rust/api/library.dart';
+export 'download_web_queue.dart'
+    if (dart.library.io) 'download_queue.dart'
+    show prepareCencPlayback;
 
 final _downloads = DownloadQueue();
 
@@ -26,6 +29,8 @@ Future<String?> offlinePath(Episode episode) async {
 void releaseOfflinePath(String? path) => _downloads.releasePath(path);
 
 Future<String> playbackUrl(Episode episode) async => mediaUrl(episode);
+
+bool canPrefetchPlayback(Episode episode) => prefetchableMedia(episode);
 
 Widget downloadButton(
   List<Drama> catalog, {

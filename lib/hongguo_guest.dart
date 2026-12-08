@@ -18,6 +18,13 @@ class HongguoGuestPages {
 
   bool hasEpisodes(String seriesId) => _pages[seriesId]?.isNotEmpty ?? false;
 
+  HongguoGuestPages withSeries(Map<String, Map<String, Uri>> series) =>
+      HongguoGuestPages._({
+        ..._pages,
+        for (final entry in series.entries)
+          entry.key: {...entry.value, ...?_pages[entry.key]},
+      });
+
   static Future<HongguoGuestPages> load() async => HongguoGuestPages.parse(
     await rootBundle.loadString('assets/publishers/hongguo-guests.json'),
   );

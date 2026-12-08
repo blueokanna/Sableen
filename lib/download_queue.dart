@@ -5,32 +5,15 @@ import 'dart:io';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:media_kit/media_kit.dart' show Media;
-import 'package:native_proxy_resolver/native_proxy_resolver.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'src/rust/api/library.dart';
+import 'native_stream.dart';
 import 'download_status.dart';
 import 'episode_media.dart';
 import 'publisher_stream.dart';
 export 'download_status.dart';
-
-Future<String> mediaUrl(Episode episode) async {
-  if (!isPublisherEpisode(episode)) return episode.url;
-  final client = HttpClient()..connectionTimeout = const Duration(seconds: 15);
-  try {
-    final proxy = await DownloadQueue._systemRoute(Uri.parse(episode.url))
-        .timeout(const Duration(seconds: 12));
-    client.findProxy = (_) => proxy;
-    final playlist = await publisherPlaylist(client, episode);
-    final mediaProxy = await DownloadQueue._systemRoute(playlist)
-        .timeout(const Duration(seconds: 12));
-    client.findProxy = (_) => mediaProxy;
-    await publisherSegments(client, playlist, episode.durationMs!);
-    return playlist.toString();
-  } finally {
-    client.close(force: true);
-  }
-}
+export 'native_stream.dart' show mediaUrl, prefetchableMedia, prepareCencPlayback;
 
 class EpisodeDownload {
   EpisodeDownload(this.title, this.episode);
@@ -58,7 +41,7 @@ class _BadResponse implements Exception {
 class DownloadQueue extends ChangeNotifier {
   DownloadQueue({
     this.directory = getApplicationSupportDirectory,
-    this.route = _systemRoute,
+    this.route = systemMediaRoute,
   });
   final Future<Directory> Function() directory;
   final Future<String> Function(Uri) route;
@@ -69,22 +52,6 @@ class DownloadQueue extends ChangeNotifier {
   bool paused = false;
   Future<void> _verification = Future.value();
   Timer? _update;
-
-  static Future<String> _systemRoute(Uri url) async {
-    final result = await SystemProxy.resolveDetailed(url);
-    // A failed WPAD lookup can still return a manual proxy or a direct route.
-    if (result.error != null &&
-        result.entries.every((e) => e.isDirect) &&
-        (result.source == ProxySource.unknown ||
-            result.source == ProxySource.pac ||
-            result.pacUrl != null && result.source != ProxySource.manual)) {
-      throw HttpException('System proxy unavailable (${result.source.name})');
-    }
-    if (!result.entries.any((e) => e.isSupportedByDartIo)) {
-      throw const HttpException('Unsupported system proxy');
-    }
-    return result.toFindProxyString();
-  }
 
   Future<File> _target(Episode episode) async {
     final hash = episode.sha256!;
@@ -413,17 +380,17 @@ class DownloadQueue extends ChangeNotifier {
     job.client = client;
     try {
       if (isPublisherEpisode(job.episode)) {
-        client.autoUncompress = true;
-        final playlist = await publisherPlaylist(client, job.episode);
+        final playlist = await publisherPlaylist(proxy, job.episode);
+        _active(job, generation);
         final mediaProxy = await route(playlist)
             .timeout(const Duration(seconds: 12));
         client.findProxy = (_) => mediaProxy;
         final segments = await publisherSegments(
-          client,
+          mediaProxy,
           playlist,
           job.episode.durationMs!,
         );
-        client.autoUncompress = false;
+        _active(job, generation);
         return await _downloadSegments(job, generation, client, segments, work);
       }
       final size = job.episode.bytes!;

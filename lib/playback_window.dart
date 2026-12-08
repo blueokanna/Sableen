@@ -24,6 +24,11 @@ Future<bool> enterSmallWindow(double ratio) async => kIsWeb
 void Function() observeBrowserPipExit(void Function() update) =>
     browser.onExitPictureInPicture(update);
 
+bool? get browserFullscreen => browser.inFullscreen;
+
+void Function() observeBrowserFullscreen(void Function() update) =>
+    browser.onFullscreenChange(update);
+
 Future<bool> videoInSmallWindow() async {
   if (kIsWeb) return browser.inPictureInPicture;
   return androidVideo &&
@@ -66,7 +71,19 @@ Future<void> setPhoneOrientation(PhoneOrientation orientation) async {
 }
 
 Future<void> setTheaterFullscreen(bool enabled) async {
-  if (!kIsWeb && defaultTargetPlatform == TargetPlatform.macOS) {
+  if (kIsWeb) {
+    if (browser.inFullscreen == enabled) return;
+    if (enabled) {
+      await defaultEnterNativeFullscreen();
+    } else {
+      await defaultExitNativeFullscreen();
+    }
+    if (browser.inFullscreen != enabled) {
+      throw PlatformException(code: 'fullscreen-unavailable');
+    }
+    return;
+  }
+  if (defaultTargetPlatform == TargetPlatform.macOS) {
     // A second card can open while the first window is still leaving fullscreen.
     _macWindowChange = _macWindowChange.then((_) async {
       try {
@@ -78,8 +95,7 @@ Future<void> setTheaterFullscreen(bool enabled) async {
     });
     return _macWindowChange;
   }
-  if (!kIsWeb &&
-      (androidVideo || defaultTargetPlatform == TargetPlatform.iOS)) {
+  if (androidVideo || defaultTargetPlatform == TargetPlatform.iOS) {
     await SystemChrome.setEnabledSystemUIMode(
       enabled ? SystemUiMode.immersiveSticky : SystemUiMode.edgeToEdge,
     );

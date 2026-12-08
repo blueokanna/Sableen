@@ -2,7 +2,9 @@
 <h1 align="center">Sableen</h1>
 <p align="center"><a href="README.md">简体中文</a> · <a href="https://github.com/blueokanna/Sableen/actions/workflows/stable.yml">GitHub Actions</a> · <a href="https://github.com/blueokanna/Sableen/releases">GitHub Releases</a></p>
 
-Sableen is an independently maintained, cross-platform player for Chinese short dramas and animated series. Flutter provides the interface and playback controls. The Rust core parses catalogs, validates media records and encodes viewing history. The current version offers guest access and stores viewing history and preferences on the device.
+Sableen is an independently maintained, cross-platform player for Chinese short dramas and animated series. Flutter provides the interface and playback controls. Rust fetches public charts, ranks recommendations, parses catalogs, validates media and encodes viewing history. Guest viewing is available, with viewing history and preferences stored on the device.
+
+The theater opens on “猜你喜欢”. On startup, Rust fetches up to five pages each from Hongguo’s public live-action and animated charts. New viewers get a weighted random order based on chart positions. With viewing history, recently watched genres receive priority. Search and favorites use the broader catalog. When the charts are unavailable, the theater uses the last successful charts and bundled catalog. [Reference project](https://github.com/zfdang/hongguo-open-player/tree/e2694baa1cb1e41d42fc9c1cf9a59cc7d46129be)
 
 **Catalog status.** The bundled catalogs list 1,596 episodes across 20 live-action titles and 6,804 across 20 animated titles. All 40 titles link to the first three episodes on Hongguo’s official website. In the native player, guests can play episodes 1–12 of *The Lady from the Northeast Season 3* and episodes 1–19 of the FlickReels edition of *Reborn at 18: The Great-Grandma Takes Charge Season 5*. Of the remaining 38 titles, 37 have a ten-second first-episode preview. [Live-action catalog](assets/catalogs/hongguo.json) · [Animated catalog](assets/catalogs/comic.json) · [Hongguo player links](assets/publishers/hongguo-guests.json) · [FlickReels records](assets/publishers/flickreels.json)
 
@@ -14,34 +16,65 @@ Hongguo lists 102 episodes for *Reborn at 18* season 5 and FlickReels lists 103.
 
 In the episode picker, select “官网观看” or the external-link icon to watch that episode on Hongguo’s official website in a browser. Sableen requires no sign-in. The website controls episode availability, playback requirements and viewing progress there. Sableen verifies each link against the title and episode number published by Hongguo, following Hongguo Open Player’s approach to official episode listings. [Reference project](https://github.com/zfdang/hongguo-open-player/tree/e2694baa1cb1e41d42fc9c1cf9a59cc7d46129be)
 
+Live charts add links for episodes explicitly marked open and supplied with a public episode identifier. For bundled titles, Sableen matches the new links against the known episode order. In-app playback of a complete season requires authorized media for every episode in that season.
+
 Episodes 1–12 of *The Lady from the Northeast Season 3* (《少夫人来自东北3》) use public HLS streams from FlickReels in Sableen’s native 9:16 player. The player supports seeking, resume and offline playback after the downloaded segments pass whole-episode verification. The publisher’s guest pages for episodes 13–96 direct viewers to its app. Sableen marks episodes with neither an in-app source nor an official player link as “暂无正片”. [Publisher’s episode 1](https://www.flickreels.net/playlist/the-lady-from-the-northeast-season-3/16829/episode-1) · [Episode 96](https://www.flickreels.net/playlist/the-lady-from-the-northeast-season-3/16829/episode-96)
 
 Select an episode marked “播放片段” to play its preview in Sableen. Playback stops at the end of the preview. Episodes with saved Sableen history show a resume time or completion status.
 
-Search by title or genre and combine the results with catalog and favorites filters. Save favorites on this device from the shelf or player. Swipe up or down in fullscreen playback to move to the next or previous episode. On a keyboard, use ↑ for the previous episode, ↓ for the next, Space to play or pause, and ← and → to seek by 10 seconds.
+Search by title or genre and combine the results with catalog and favorites filters. Reuse, remove or clear the ten latest searches. In the episode picker, select or copy the title, open the synopsis and see the published cast credits. Select a credited actor to view their work on Hongguo’s website. During playback, swipe up or down to change episodes. Use ↑ or Page Up for the previous episode, ↓ or Page Down for the next, Space or K to play or pause, and ← or → to seek by ten seconds. F or a double-click toggles fullscreen, and J toggles the episode picker.
+
+The player fits the video’s actual aspect ratio and offers a fill mode. Import timed comments for the current episode as a JSON array, for example `[{"time_ms":1500,"text":"Comment"}]`. Rust validates the text and timestamps. The player lets you adjust rows, scrolling speed and opacity. Near the end of an episode, the native player can fetch and validate the next episode’s public publisher HLS playlist.
 
 Autoplay follows the published order. Catalog entries in the same verified series are sorted by season number. Switch seasons from the desktop episode panel or the mobile sheet. Playback can cross adjacent seasons when the outgoing final episode and incoming first episode are available in full. A missing episode or season stops the sequence. After the final season, the player can continue with a recommended title that has full media and has yet to play in the current session. Recommendations start in random order and adapt to actual viewing time, genre and recency as history accumulates.
 
-The player supports speed and rendition selection and resumes from local progress. The app retains up to 512 entries keyed by series and episode ID. “暂无正片” marks episodes awaiting a full file. Hongguo sign-in and cross-device history require an authorized provider integration. Version 1.0.2 supports on-device resume. [Hongguo privacy policy](https://reading.snssdk.com/wap-hongguo/dr-privacy-v3.html) · [Pangle content SDK documentation](https://www.csjplatform.com/en/supportcenter/28549)
+The player supports speed and rendition selection and resumes from local progress. The app retains up to 512 entries keyed by series and episode ID. “暂无正片” marks episodes awaiting a full file. Hongguo sign-in and cross-device history require an authorized provider integration. [Hongguo privacy policy](https://reading.snssdk.com/wap-hongguo/dr-privacy-v3.html) · [Pangle content SDK documentation](https://www.csjplatform.com/en/supportcenter/28549)
+
+Sableen’s interface and built-in player have no ad placements. “红果官网登录” opens Hongguo’s website, where official episode pages use the browser’s Hongguo session. Hongguo controls sign-in prompts, ads and playback availability on its website.
 
 The interface uses `material_ui 1.12.0`, with Material 3 theming, the library’s Expressive icon and elevated button variants, and the newer slider and progress indicator geometry. The native player prefers available hardware decoders. Browsers select their own decoding path. Actual acceleration depends on the device, drivers and codec.
 
 Native downloads follow system proxy settings and process up to two episodes concurrently. New downloads of at least 1 MiB use eight HTTP ranges. Older two-part transfers resume at their saved offsets. Servers that ignore ranges fall back to a whole-file download. Transfers can pause and retry using a cataloged mirror. A file becomes available offline after byte-count and SHA-256 verification. The Web app uses the site’s Cache Storage. Clearing site data removes those copies.
 
+### Native CENC playback
+
+For a publisher-supplied encrypted MP4, use the ciphertext HTTPS URL, byte count and SHA-256 in the episode record. In the native app’s support directory, create `cenc/<ciphertext SHA-256>.json` containing `{"<32 hex digit KID>":"<32 hex digit AES key>"}`. Include each track’s KID and key when audio and video use different keys. The key file stays on the device.
+
+Opening the episode uses a verified offline copy when available, or fetches byte ranges from the publisher through the system proxy. Rust supports non-fragmented MP4 with AES-CTR `cenc`, inline `senc` in `stbl`, 8- or 16-byte IVs, and whole-sample or subsample encryption. The loopback server decrypts each requested range and replaces `sinf` and encryption tables with equal-sized `free` boxes to preserve seek offsets. Switching episodes or leaving the player closes the session.
+
+Run the native player test with the bundled synthetic audio and video fixture in Windows PowerShell.
+
+```powershell
+$fixture = (Resolve-Path rust/tests/data/cenc-av.mp4).Path
+flutter test --no-pub "--dart-define=SABLEEN_CENC_TEST_FILE=$fixture" --name="Native theater decodes CENC" integration_test/playback_test.dart -d windows
+```
+
 ## Build and verification
 
-The release version is `1.0.2`. CI checks version alignment across the Flutter application, Rust core, Flutter FFI plugin and Apple pods. `pubspec.yaml` supplies the build number. CI pins Flutter `3.47.9` (Dart `3.13.7`), Rust `1.99.1` and flutter_rust_bridge `2.13.0`. Run these checks from the repository root. Release tooling requires Python 3.11 or newer.
+The release version is `1.0.3`. CI checks version alignment across the Flutter application, Rust core, Flutter FFI plugin and Apple pods. `pubspec.yaml` supplies the build number. CI pins Flutter `3.47.9` (Dart `3.13.7`), Rust `1.99.1` and flutter_rust_bridge `2.13.0`. Run these checks from the repository root. Release tooling requires Python 3.11 or newer.
+
+Rust uses NextJSON for JSON and RustBinary for on-device viewing history. Courierust supplies the Rust HTTP client and Web server. The native player uses the Rust client to fetch and validate public publisher HLS playlists, with proxy routes resolved by the app.
 
 ```sh
 flutter pub get --enforce-lockfile
 dart pub get --directory rust_builder/cargokit/build_tool --enforce-lockfile
 cargo +1.99.1 fmt --manifest-path rust/Cargo.toml --check
-cargo +1.99.1 clippy --locked --manifest-path rust/Cargo.toml --all-targets -- -D warnings
-cargo +1.99.1 test --locked --manifest-path rust/Cargo.toml
+cargo +1.99.1 clippy --locked --manifest-path rust/Cargo.toml --features web-server --all-targets -- -D warnings
+cargo +1.99.1 test --locked --manifest-path rust/Cargo.toml --features web-server
 flutter analyze --no-pub
 flutter test --no-pub test
 python -m unittest discover -s tool/ci -p "test_*.py"
 ```
+
+### Live charts on the Web
+
+Serve the compiled or extracted Flutter Web release with the Rust server below and open `http://127.0.0.1:8080`. It serves the Flutter files, charts and cast credits and supplies the headers required by Wasm. For production, route `/api/discovery` and `/api/series/{id}/cast` to this service under the same HTTPS origin as the app. A static-only deployment uses the saved charts and bundled catalog. Set `SABLEEN_LISTEN` to change the listen address.
+
+```sh
+cargo run --release --locked --manifest-path rust/Cargo.toml --features web-server --bin sableen-web -- build/web
+```
+
+Set `SABLEEN_MEDIA_DIR` to a directory of prepared media cleared for distribution to serve it read-only under `/authorized-media/`. The Rust server supports HTTP Range for clear MP4 files. Add the HTTPS URLs, durations and SHA-256 digests to the authorized publisher feed to use those files in the episode picker.
 
 The workflow specifies system dependencies, compiler invocations and playback tests for Windows, Linux, macOS, iOS, Android and Web. The Web ZIP contains the Rust Wasm module, Flutter frontend and offline app shell. The browser streams episodes from the media CDN and verifies SHA-256 before saving offline copies. Serve the app over HTTPS with HTTP byte-range support. Serve Wasm as `application/wasm` and set `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: credentialless`. [Build workflow](.github/workflows/stable.yml) · [Web asset staging](tool/stage_web.py)
 

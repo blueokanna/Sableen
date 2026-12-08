@@ -2,7 +2,9 @@
 <h1 align="center">Sableen 红果剧场</h1>
 <p align="center"><a href="README_EN.md">English</a> · <a href="https://github.com/blueokanna/Sableen/actions/workflows/stable.yml">GitHub Actions</a> · <a href="https://github.com/blueokanna/Sableen/releases">GitHub Releases</a></p>
 
-Sableen 是一个独立维护的跨平台短剧与漫剧客户端。Flutter 负责界面与播放交互，Rust 负责剧单解析、媒体记录验证和历史编码。当前版本提供游客模式，设备内保存观看记录与偏好。
+Sableen 是一个独立维护的跨平台短剧与漫剧客户端。Flutter 负责界面与播放交互，Rust 负责实时热榜、推荐排序、剧单解析、媒体记录验证和历史编码。Sableen 支持游客播放，设备内保存观看记录与偏好。
+
+剧场默认打开「猜你喜欢」。启动时向红果公开短剧和漫剧热榜取数，各读取最多五页。没有观看历史时，Rust 按热榜位置加权随机推荐。有历史时，推荐优先匹配近期观看时长较多的题材。搜索和收藏可以浏览已收录的作品，不受推荐顺序限制。榜单暂时不可达时，剧场使用上次成功加载的榜单和内置剧单。榜单浏览和分集身份核对参考了 Hongguo Open Player。[参考项目](https://github.com/zfdang/hongguo-open-player/tree/e2694baa1cb1e41d42fc9c1cf9a59cc7d46129be)
 
 **当前片库**收录 20 部短剧（1,596 集）和 20 部漫剧（6,804 集）的分集目录。40 部作品的前 3 集均有红果官网观看入口。原生内置播放器另可播放《少夫人来自东北3》第 1–12 集和《十八岁太奶奶驾到，重整家族荣耀第五部》FlickReels 版第 1–19 集。其余 38 部中，37 部收录了 10 秒首集片段。[短剧剧单](assets/catalogs/hongguo.json) · [漫剧剧单](assets/catalogs/comic.json) · [红果官网分集](assets/publishers/hongguo-guests.json) · [FlickReels 分集记录](assets/publishers/flickreels.json)
 
@@ -14,36 +16,67 @@ Sableen 是一个独立维护的跨平台短剧与漫剧客户端。Flutter 负�
 
 在选集里点「官网观看」或分集右侧的外部链接图标，即可用浏览器打开红果发布的对应分集。Sableen 无需登录，官网当前开放的集数和播放条件以官网为准。官网观看进度由浏览器中的官网处理。分集链接按官网标注的剧目和集序核对，参考了 Hongguo Open Player 的官网分集处理流程。[参考项目](https://github.com/zfdang/hongguo-open-player/tree/e2694baa1cb1e41d42fc9c1cf9a59cc7d46129be)
 
+实时榜单会带入官网明确标为开放且提供了分集标识的链接。内置剧单根据对应剧目的已知分集标识与官网链接核对新入口。应用内全季播放需要发行方提供覆盖该季所有分集的授权片源。
+
 原生客户端可以在 Sableen 的 9:16 播放器里直接观看《少夫人来自东北3》第 1 至 12 集的 FlickReels 公开 HLS 正片，支持拖动、换集、续播和校验后离线观看。发行方第 13 至 96 集的游客入口提示需使用其 App。Sableen 将缺少本地片源和官网入口的分集标为「暂无正片」。[发行方第 1 集](https://www.flickreels.net/playlist/the-lady-from-the-northeast-season-3/16829/episode-1) · [第 96 集](https://www.flickreels.net/playlist/the-lady-from-the-northeast-season-3/16829/episode-96)
 
 在标有「播放片段」的分集上点行内标题可在 Sableen 播放片段。片段播完后停在片尾。选集面板显示 Sableen 保存的续播时间或「已看完」。
 
-剧场支持按剧名和题材搜索，可同时筛选剧种和本机收藏。海报和播放器都可收藏作品。全屏播放时，上滑切换至下一集，下滑切换至上一集。键盘上，↑ 切换至上一集，↓ 切换至下一集，空格播放或暂停，←、→ 快退或快进 10 秒。
+剧场支持按剧名和题材搜索，可同时筛选剧种和本机收藏。搜索框可复用、删除或清空最近 10 条查询。选集面板可以选择和复制剧名。「剧目简介」显示红果公开的简介及演职员信息，点演员可打开官网作品页。海报和播放器都可收藏作品。播放时，上滑切换至下一集，下滑切换至上一集。键盘上，↑ 或 Page Up 切换至上一集，↓ 或 Page Down 切换至下一集，空格或 K 播放或暂停，←、→ 快退或快进 10 秒。F 或双击画面切换全屏，J 打开或关闭选集。
+
+播放器根据实际视频尺寸适配画面，并可在「画面和弹幕」中切换铺满模式。当前集的弹幕可以粘贴为 JSON，例如 `[{"time_ms":1500,"text":"内容"}]`。Rust 校验文本与毫秒时间戳，播放器支持调节行数、滚动速度和不透明度。原生播放器临近换集时会预取并校验下一集的发行方公开 HLS 清单。
 
 播完后按发布集序连播。剧单中属于同一系列的作品按已核对的季号排序，可在桌面选集侧栏或手机选集面板切季。两季相邻且末集、首集完整时，可以直接跨季播放。遇到缺集或缺季时停止。系列最后一季播完后，可继续播放当前会话中尚未看过的正片推荐。没有观看记录时，推荐列表随机排列。后续推荐以有效观看时长、题材和近期观看权重为依据。
 
-分集支持倍速与清晰度选择。历史按作品和分集 ID 保存，最多保留 512 条，重新打开时优先恢复已有进度。缺少正片的分集显示「暂无正片」。红果账号授权和跨设备历史同步需要平台提供可用接口与授权。1.0.2 仅提供本机续播。[红果隐私政策](https://reading.snssdk.com/wap-hongguo/dr-privacy-v3.html) · [穿山甲内容 SDK 说明](https://www.csjplatform.com/supportcenter/28549)
+分集支持倍速与清晰度选择。历史按作品和分集 ID 保存，最多保留 512 条，重新打开时优先恢复本机进度。缺少正片的分集显示「暂无正片」。红果账号授权和跨设备历史同步需要平台提供可用接口与授权。[红果隐私政策](https://reading.snssdk.com/wap-hongguo/dr-privacy-v3.html) · [穿山甲内容 SDK 说明](https://www.csjplatform.com/supportcenter/28549)
+
+Sableen 界面和内置播放器没有广告位。右上角的「红果官网登录」打开红果官网，官网分集使用同一浏览器的红果登录状态。官网上的登录提示、广告和可观看的剧集由红果决定。
 
 应用采用 `material_ui 1.12.0`。主题启用 Material 3，并使用库提供的 Expressive 图标按钮与抬升按钮，以及新版滑块和进度指示器。原生播放器优先使用平台可用的硬件解码能力。Web 端由浏览器选择解码路径，实际能力取决于设备、驱动和编码格式。
 
 原生下载队列使用系统代理，最多同时下载两集。新的下载任务对至少 1 MiB 的文件使用八路 HTTP Range；旧版的两段下载可从原位置续传。服务器忽略 Range 时自动改为下载整个文件。任务支持暂停和镜像重试，文件通过字节数与 SHA-256 校验后才标记为已保存。Web 端使用当前站点的 Cache Storage，清除站点数据会移除离线副本。
 
+### 原生 CENC 播放
+
+片方提供加密 MP4 和内容密钥时，将密文的 HTTPS 地址、字节数与 SHA-256 填入分集记录。在原生应用的支持目录创建 `cenc/<密文 SHA-256>.json`，内容为 `{"<32 位十六进制 KID>":"<32 位十六进制 AES 密钥>"}`。音轨和视频轨使用不同密钥时，在同一文件内列出两个 KID。密钥文件保存在设备上。
+
+从选集打开该记录后，Rust 优先读取校验过的离线密文，在线播放则使用系统代理向发行方的 HTTPS 源发送 Range 请求。支持非分片 MP4、`cenc` AES-CTR、`stbl` 内的 `senc`、8 或 16 字节 IV，以及整样本和子样本加密。本地代理按需解密并以等长 `free` 替换 `sinf` 和样本加密表，保持拖动偏移。切集或退出播放器会关闭对应的回环地址。
+
+在 Windows PowerShell 中可用仓库的合成音视频样片验证内置播放器。
+
+```powershell
+$fixture = (Resolve-Path rust/tests/data/cenc-av.mp4).Path
+flutter test --no-pub "--dart-define=SABLEEN_CENC_TEST_FILE=$fixture" --name="Native theater decodes CENC" integration_test/playback_test.dart -d windows
+```
+
 ## 构建与验证
 
-发行版本为 `1.0.2`，Flutter 应用、Rust 核心、Flutter FFI 插件及 Apple Pod 的版本由 CI 核对。Flutter 构建号以 `pubspec.yaml` 为准。CI 固定 Flutter `3.47.9`（Dart `3.13.7`）、Rust `1.99.1` 和 flutter_rust_bridge `2.13.0`。在仓库根目录执行以下质量检查。发布工具需要 Python 3.11 或更高版本。
+发行版本为 `1.0.3`，Flutter 应用、Rust 核心、Flutter FFI 插件及 Apple Pod 的版本由 CI 核对。Flutter 构建号以 `pubspec.yaml` 为准。CI 固定 Flutter `3.47.9`（Dart `3.13.7`）、Rust `1.99.1` 和 flutter_rust_bridge `2.13.0`。在仓库根目录执行以下质量检查。发布工具需要 Python 3.11 或更高版本。
+
+Rust 使用 NextJSON 处理 JSON，使用 RustBinary 保存本机观看历史。Courierust 提供 Rust HTTP 客户端和 Web 服务。原生播放器通过 Rust 获取和校验发行方公开 HLS 清单，系统代理由客户端解析。
 
 ```sh
 flutter pub get --enforce-lockfile
 dart pub get --directory rust_builder/cargokit/build_tool --enforce-lockfile
 cargo +1.99.1 fmt --manifest-path rust/Cargo.toml --check
-cargo +1.99.1 clippy --locked --manifest-path rust/Cargo.toml --all-targets -- -D warnings
-cargo +1.99.1 test --locked --manifest-path rust/Cargo.toml
+cargo +1.99.1 clippy --locked --manifest-path rust/Cargo.toml --features web-server --all-targets -- -D warnings
+cargo +1.99.1 test --locked --manifest-path rust/Cargo.toml --features web-server
 flutter analyze --no-pub
 flutter test --no-pub test
 python -m unittest discover -s tool/ci -p "test_*.py"
 ```
 
 Windows、Linux、macOS、iOS、Android 和 Web 的编译命令、系统依赖与播放测试见工作流。Web ZIP 包含 Rust Wasm、Flutter 前端和离线应用资源。浏览器按需从片源 CDN 读取正片，离线下载通过 SHA-256 核验后保存。部署时使用支持 HTTP 字节范围请求的 HTTPS 静态服务器，以 `application/wasm` 提供 Wasm，并配置 `Cross-Origin-Opener-Policy: same-origin` 与 `Cross-Origin-Embedder-Policy: credentialless`。[构建工作流](.github/workflows/stable.yml) · [Web 资源打包](tool/stage_web.py)
+
+### Web 实时热榜
+
+用下面的命令启动 Rust 服务，将 `build/web` 换成已构建或已解压的 Web 发行目录。浏览器打开 `http://127.0.0.1:8080`。Rust 服务提供 Flutter 静态资源、榜单和演职员接口，并设置 Wasm 所需的响应头。线上部署可以在同一 HTTPS 站点将 `/api/discovery` 和 `/api/series/{id}/cast` 转发给 Rust 服务。纯静态部署使用缓存与内置剧单。用 `SABLEEN_LISTEN` 可配置服务监听地址。
+
+```sh
+cargo run --release --locked --manifest-path rust/Cargo.toml --features web-server --bin sableen-web -- build/web
+```
+
+将 `SABLEEN_MEDIA_DIR` 指向有权分发的已准备媒体目录时，Rust 服务会通过 `/authorized-media/` 提供只读访问。明文 MP4 支持 HTTP Range 请求和拖动。用于 Sableen 分集播放的 HTTPS 地址、时长及 SHA-256 仍通过发行方清单导入。[片源交付说明](#向内容方取得片源)
 
 ## 片源验收
 

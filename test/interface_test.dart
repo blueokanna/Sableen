@@ -4,17 +4,23 @@ import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:sableen/danmaku.dart';
 import 'package:sableen/design.dart';
 import 'package:sableen/home.dart';
 import 'package:sableen/library.dart';
 import 'package:sableen/playback_shortcuts.dart';
 import 'package:sableen/preferences.dart';
-import 'package:sableen/src/rust/api/library.dart' show Drama;
+import 'package:sableen/src/rust/api/library.dart'
+    show Candidate, Drama, Progress;
+import 'package:sableen/src/rust/api/theater.dart'
+    show DanmakuCue, SearchHistoryAction;
+import 'package:sableen/src/rust/frb_generated.dart';
 import 'package:sableen/theater_navigation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class _Disk extends Fake implements SharedPreferencesAsync {
   final values = <String, String>{};
+  final lists = <String, List<String>>{};
   final writeErrors = <StateError>[];
   @override
   Future<void> setString(String key, String value) async {
@@ -24,9 +30,85 @@ class _Disk extends Fake implements SharedPreferencesAsync {
 
   @override
   Future<String?> getString(String key) async => values[key];
+
+  @override
+  Future<void> setStringList(String key, List<String> value) async {
+    lists[key] = List.of(value);
+  }
+}
+
+class _DiscoveryApi extends Fake implements RustLibApi {
+  @override
+  Future<List<String>> crateApiLibraryDiscoverTitles({
+    required List<Candidate> candidates,
+    required List<Progress> entries,
+    required int now,
+    required List<String> popular,
+    required int seed,
+  }) async => [for (final title in candidates) title.id];
+
+  @override
+  Future<String> crateApiDiscoveryFetchPublicCharts() async =>
+      throw StateError('Offline');
+
+  @override
+  Future<List<DanmakuCue>> crateApiTheaterParseDanmaku({
+    required String json,
+  }) async => json == '[{"time_ms":100,"text":"测试"}]'
+      ? [const DanmakuCue(timeMs: 100, text: '测试')]
+      : throw const FormatException('Unexpected test comments');
+
+  @override
+  Future<List<String>> crateApiTheaterUpdateSearchHistory({
+    required List<String> history,
+    required SearchHistoryAction action,
+    required String keyword,
+  }) async => switch (action) {
+    SearchHistoryAction.add => [
+      keyword,
+      ...history.where((entry) => entry != keyword),
+    ],
+    SearchHistoryAction.remove =>
+      history.where((entry) => entry != keyword).toList(),
+    SearchHistoryAction.clear => const [],
+  };
 }
 
 void main() {
+  setUpAll(() => RustLib.initMock(api: _DiscoveryApi()));
+
+  testWidgets('Applying timed comments returns the imported cues', (
+    tester,
+  ) async {
+    DanmakuSettings? settings;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => TextButton(
+              onPressed: () async =>
+                  settings = await showDialog<DanmakuSettings>(
+                    context: context,
+                    builder: (_) =>
+                        const DanmakuSettingsDialog(initial: DanmakuSettings()),
+                  ),
+              child: const Text('Open comments'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Open comments'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byType(TextField),
+      '[{"time_ms":100,"text":"测试"}]',
+    );
+    await tester.tap(find.text('应用'));
+    await tester.pumpAndSettle();
+    expect(settings?.cues.single.text, '测试');
+  });
+
   test(
     'Favorite writes preserve order, survive restart and recover from an error',
     () async {
@@ -81,6 +163,12 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    expect(
+      tester
+          .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, '猜你喜歡'))
+          .selected,
+      isTrue,
+    );
     await tester.tap(find.byTooltip('收藏劇目').first);
     await tester.pumpAndSettle();
     expect(library.favorites.value, {'s'});
@@ -96,18 +184,57 @@ void main() {
     expect(find.text('沒有符合的收藏'), findsOneWidget);
   });
 
+  testWidgets('A submitted recent search can be reused and cleared', (
+    tester,
+  ) async {
+    final disk = _Disk();
+    final library = Library(disk);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Home(library: library, preferences: Preferences(disk)),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final bar = find.byType(SearchBar);
+    await tester.enterText(bar, '家庭');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+    await tester.enterText(bar, '悬疑');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+    expect(disk.lists.values.single, ['悬疑', '家庭']);
+    await tester.tap(find.byTooltip('最近搜索'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('家庭'));
+    await tester.pumpAndSettle();
+    expect(find.text('家庭'), findsOneWidget);
+    expect(library.recentSearches.value, ['家庭', '悬疑']);
+    await tester.tap(find.byTooltip('最近搜索'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('删除 悬疑'));
+    await tester.pumpAndSettle();
+    expect(library.recentSearches.value, ['家庭']);
+    await tester.tap(find.text('清空'));
+    await tester.pumpAndSettle();
+    expect(disk.lists.values.single, isEmpty);
+  });
+
   testWidgets(
     'Playback keys distinguish a held key from another episode step',
     (tester) async {
       final episodes = <int>[];
       final seeks = <int>[];
       var toggles = 0;
+      var fullscreenToggles = 0;
+      var pickerToggles = 0;
       await tester.pumpWidget(
         MaterialApp(
           home: PlaybackShortcuts(
             onToggle: () => toggles++,
             onEpisode: episodes.add,
             onSeek: seeks.add,
+            onFullscreen: () => fullscreenToggles++,
+            onPicker: () => pickerToggles++,
             child: const SizedBox(),
           ),
         ),
@@ -122,10 +249,16 @@ void main() {
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.keyF);
+      await tester.sendKeyRepeatEvent(LogicalKeyboardKey.keyF);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.keyF);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyJ);
       await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
       await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
       expect(toggles, 1);
+      expect(fullscreenToggles, 1);
+      expect(pickerToggles, 1);
       expect(episodes, [1, -1]);
       expect(seeks, [-10000, 10000]);
     },

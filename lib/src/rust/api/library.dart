@@ -7,7 +7,7 @@ import '../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `public_dns_name`, `public_ipv4`, `valid_digest`, `valid_encodings`, `valid_text`, `validate_history`
+// These functions are ignored because they are not marked as `pub`: `public_dns_name`, `public_ipv4`, `recommendation_scores`, `valid_digest`, `valid_encodings`, `valid_text`, `validate_history`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Catalog`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `decode_compact`, `encode_compact`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `nextdecode_into`, `nextdecode_into`, `nextdecode_into`, `nextdecode_into`
 
@@ -31,6 +31,20 @@ Future<List<String>> recommendations({
   candidates: candidates,
   entries: entries,
   now: now,
+);
+
+Future<List<String>> discoverTitles({
+  required List<Candidate> candidates,
+  required List<Progress> entries,
+  required int now,
+  required List<String> popular,
+  required int seed,
+}) => RustLib.instance.api.crateApiLibraryDiscoverTitles(
+  candidates: candidates,
+  entries: entries,
+  now: now,
+  popular: popular,
+  seed: seed,
 );
 
 class Candidate {
@@ -106,6 +120,7 @@ class Episode {
   final String id;
   final String title;
   final String url;
+  final String? clearKeyUrl;
   final String? page;
   final int? bytes;
   final String? sha256;
@@ -118,6 +133,7 @@ class Episode {
     required this.id,
     required this.title,
     required this.url,
+    this.clearKeyUrl,
     this.page,
     this.bytes,
     this.sha256,
@@ -132,6 +148,7 @@ class Episode {
       id.hashCode ^
       title.hashCode ^
       url.hashCode ^
+      clearKeyUrl.hashCode ^
       page.hashCode ^
       bytes.hashCode ^
       sha256.hashCode ^
@@ -148,6 +165,7 @@ class Episode {
           id == other.id &&
           title == other.title &&
           url == other.url &&
+          clearKeyUrl == other.clearKeyUrl &&
           page == other.page &&
           bytes == other.bytes &&
           sha256 == other.sha256 &&
@@ -206,6 +224,7 @@ class VideoEncoding {
   final String url;
   final int bytes;
   final String sha256;
+  final String? clearKeyUrl;
 
   const VideoEncoding({
     required this.width,
@@ -213,6 +232,7 @@ class VideoEncoding {
     required this.url,
     required this.bytes,
     required this.sha256,
+    this.clearKeyUrl,
   });
 
   @override
@@ -221,7 +241,8 @@ class VideoEncoding {
       height.hashCode ^
       url.hashCode ^
       bytes.hashCode ^
-      sha256.hashCode;
+      sha256.hashCode ^
+      clearKeyUrl.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -232,5 +253,6 @@ class VideoEncoding {
           height == other.height &&
           url == other.url &&
           bytes == other.bytes &&
-          sha256 == other.sha256;
+          sha256 == other.sha256 &&
+          clearKeyUrl == other.clearKeyUrl;
 }

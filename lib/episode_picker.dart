@@ -1,10 +1,12 @@
 import 'dart:math' as math;
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'design.dart';
 import 'episode_media.dart';
 import 'hongguo_guest.dart';
+import 'src/rust/api/discovery.dart';
 import 'src/rust/api/library.dart';
 
 typedef EpisodeChoice = ({Drama season, int index});
@@ -18,6 +20,8 @@ class EpisodePicker extends StatefulWidget {
     this.editionsFor,
     this.history = const [],
     this.guestPages = const HongguoGuestPages.empty(),
+    this.descriptionFor,
+    this.castFor,
     this.selectSeasonFirst = false,
   });
 
@@ -27,6 +31,8 @@ class EpisodePicker extends StatefulWidget {
   final List<Drama> Function(Drama)? editionsFor;
   final List<Progress> history;
   final HongguoGuestPages guestPages;
+  final String? Function(Drama)? descriptionFor;
+  final Future<List<PublicCastMember>> Function(Drama)? castFor;
   final bool selectSeasonFirst;
 
   @override
@@ -52,6 +58,82 @@ class _EpisodePickerState extends State<EpisodePicker> {
         : math.max(0, published.indexOf(episodes[index].id)) ~/ pageSize;
   }
 
+  Future<void> _copyTitle() async {
+    String message;
+    try {
+      await Clipboard.setData(ClipboardData(text: season.title));
+      if (!mounted) return;
+      message = context.zh('已复制剧名', '已複製劇名');
+    } on PlatformException {
+      if (!mounted) return;
+      message = context.zh('无法访问剪贴板', '無法存取剪貼簿');
+    }
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  void _showDetails(String? description) {
+    final drama = season;
+    final cast = widget.castFor?.call(drama);
+    showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        scrollable: true,
+        title: SelectableText(drama.title),
+        content: SizedBox(
+          width: 420,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (description != null) SelectableText(description),
+              if (cast != null)
+                FutureBuilder<List<PublicCastMember>>(
+                  future: cast,
+                  builder: (context, snapshot) {
+                    if (snapshot.hasError) {
+                      return Text(context.zh('暂时无法读取演职员', '暫時無法讀取演職員'));
+                    }
+                    if (!snapshot.hasData) {
+                      return const LinearProgressIndicator();
+                    }
+                    if (snapshot.requireData.isEmpty) {
+                      return Text(context.zh('暂无公开演职员信息', '暫無公開演職員資料'));
+                    }
+                    return Column(
+                      children: [
+                        for (final person in snapshot.requireData)
+                          ListTile(
+                            contentPadding: EdgeInsets.zero,
+                            title: Text(person.name),
+                            subtitle: person.role.isEmpty
+                                ? null
+                                : Text(person.role),
+                            trailing: const Icon(Icons.open_in_new_rounded),
+                            onTap: () => openHongguoGuestPage(
+                              context,
+                              Uri.https(
+                                'hongguoduanju.com',
+                                '/character/${person.id}',
+                              ),
+                            ),
+                          ),
+                      ],
+                    );
+                  },
+                ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: Text(context.zh('关闭', '關閉')),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final order = published;
@@ -63,16 +145,16 @@ class _EpisodePickerState extends State<EpisodePicker> {
     };
     final start = group * pageSize;
     final selected = current;
+    final description = widget.descriptionFor?.call(season);
     String range(int i) =>
         '${i * pageSize + 1}–${math.min((i + 1) * pageSize, order.length)}';
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
         ListTile(
-          title: Text(
+          title: SelectableText(
             choosingSeason ? '系列全季' : season.title,
             maxLines: 2,
-            overflow: TextOverflow.ellipsis,
           ),
           subtitle: choosingSeason
               ? null
@@ -82,16 +164,33 @@ class _EpisodePickerState extends State<EpisodePicker> {
                     '正片 ${season.fullEpisodes.length} 集',
                   ].join(' · '),
                 ),
-          trailing: choosingSeason || order.length <= pageSize
+          trailing: choosingSeason
               ? null
-              : TextButton.icon(
-                  onPressed: () =>
-                      setState(() => choosingGroup = !choosingGroup),
-                  iconAlignment: IconAlignment.end,
-                  icon: Icon(
-                    choosingGroup ? Icons.expand_less : Icons.expand_more,
-                  ),
-                  label: Text(range(group)),
+              : Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (description != null || widget.castFor != null)
+                      IconButton(
+                        tooltip: context.zh('剧目简介', '劇目簡介'),
+                        icon: const Icon(Icons.info_outline_rounded),
+                        onPressed: () => _showDetails(description),
+                      ),
+                    IconButton(
+                      tooltip: context.zh('复制剧名', '複製劇名'),
+                      icon: const Icon(Icons.content_copy_rounded),
+                      onPressed: _copyTitle,
+                    ),
+                    if (order.length > pageSize)
+                      TextButton.icon(
+                        onPressed: () =>
+                            setState(() => choosingGroup = !choosingGroup),
+                        iconAlignment: IconAlignment.end,
+                        icon: Icon(
+                          choosingGroup ? Icons.expand_less : Icons.expand_more,
+                        ),
+                        label: Text(range(group)),
+                      ),
+                  ],
                 ),
         ),
         if (!choosingSeason && editions.length > 1)

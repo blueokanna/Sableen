@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:sableen/episode_media.dart';
@@ -61,6 +62,32 @@ void main() {
     final third = tester.widget<ListTile>(find.widgetWithText(ListTile, '第3集'));
     expect(third.enabled, isFalse);
     expect(third.onTap, isNull);
+  });
+
+  testWidgets('The episode picker copies the selected title as text', (
+    tester,
+  ) async {
+    final messenger = tester.binding.defaultBinaryMessenger;
+    String? copied;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') {
+        copied = (call.arguments as Map)['text'] as String;
+      }
+      return null;
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+    );
+    const drama = Drama(id: '100', title: '可复制剧名', tags: [], episodes: []);
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(body: EpisodePicker(drama: drama)),
+      ),
+    );
+    await tester.tap(find.byTooltip('复制剧名'));
+    await tester.pumpAndSettle();
+    expect(copied, drama.title);
+    expect(find.text('已复制剧名'), findsOneWidget);
   });
 
   testWidgets(
