@@ -60,7 +60,9 @@ jobs:
       - name: Run Flutter unit and widget tests
         run: flutter test --no-pub test
       - name: Test catalog and release tooling
-        run: python3 -m unittest discover -s tool/ci -p 'test_*.py'
+        run: |
+          python3 -m unittest discover -s tool/ci -p 'test_*.py'
+          python3 tool/ci/check_flickreels.py --check-catalog
       - name: Verify dependency lockfiles
         run: git diff --exit-code -- pubspec.lock rust/Cargo.lock rust_builder/cargokit/build_tool/pubspec.lock
 

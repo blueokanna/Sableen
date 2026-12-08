@@ -12,6 +12,7 @@ import 'library.dart';
 import 'offline.dart';
 import 'playback.dart';
 import 'playback_window.dart';
+import 'player_sheet.dart';
 import 'preferences.dart';
 import 'src/rust/api/library.dart';
 import 'theater_navigation.dart';
@@ -53,57 +54,63 @@ class _HomeState extends State<Home> {
     Episode? selected,
   ]) async {
     if (enteringTheater) return;
-    if (drama.episodes.isEmpty) {
-      final choice = await showModalBottomSheet<EpisodeChoice>(
-        context: context,
-        useSafeArea: true,
-        showDragHandle: true,
-        builder: (_) =>
-            EpisodePicker(drama: drama, seasons: library.seasonsFor(drama)),
-      );
-      if (mounted && choice != null) {
-        await _watch(choice.season, null, choice.season.episodes[choice.index]);
-      }
-      return;
-    }
-    final episode = drama.startingIndex(
-      selectedId: selected?.id,
-      last: library.latestPlayable(drama),
-    );
-    if (episode == null) return;
     enteringTheater = true;
     try {
-      final fullscreen = setTheaterFullscreen(true);
-      if (!kIsWeb) {
-        await fullscreen;
-        if (mounted && playbackOnPhone(context)) {
-          await setPhoneOrientation(PhoneOrientation.automatic);
-        }
-      } else {
-        unawaited(fullscreen);
-      }
-      if (!mounted) return;
-      await Navigator.push(
-        context,
-        MaterialPageRoute(
-          builder: (_) => Theater(
-            library: library,
-            drama: drama,
-            initial: episode,
-            initialFile: selected,
-            poster: poster,
-          ),
-        ),
+      var episode = drama.startingIndex(
+        selectedId: selected?.id,
+        last: library.latestPlayable(drama),
       );
-    } finally {
+      if (episode == null) {
+        final choice = await showPlayerSheet<EpisodeChoice>(
+          context: context,
+          rotated: false,
+          sidePanel: true,
+          builder: (_) => EpisodePicker(
+            drama: drama,
+            seasons: library.seasonsFor(drama),
+            editionsFor: library.editionsFor,
+            history: library.history,
+            guestPages: library.guestPages,
+          ),
+        );
+        if (!mounted || choice == null) return;
+        if (drama.id != choice.season.id) poster = null;
+        drama = choice.season;
+        episode = choice.index;
+        selected = drama.episodes[episode];
+      }
+      final initial = episode;
       try {
+        final fullscreen = setTheaterFullscreen(true);
+        if (!kIsWeb) {
+          await fullscreen;
+          if (mounted && playbackOnPhone(context)) {
+            await setPhoneOrientation(PhoneOrientation.automatic);
+          }
+        } else {
+          unawaited(fullscreen);
+        }
+        if (!mounted) return;
+        await Navigator.push(
+          context,
+          MaterialPageRoute(
+            builder: (_) => Theater(
+              library: library,
+              drama: drama,
+              initial: initial,
+              initialFile: selected,
+              poster: poster,
+            ),
+          ),
+        );
+      } finally {
         if (mounted && playbackOnPhone(context)) {
           await setPhoneOrientation(PhoneOrientation.portrait);
         }
         await setTheaterFullscreen(false);
-      } finally {
-        enteringTheater = false;
       }
+    } finally {
+      enteringTheater = false;
     }
     if (mounted && filter == _Filter.recommended) _setFilter(filter);
   }
@@ -348,7 +355,10 @@ class _HomeState extends State<Home> {
           listenable: library,
           builder: (context, _) => _catalog(context, history: true),
         ),
-        2 => downloadsPage(library.dramas, (d, e) => _watch(d, null, e)),
+        2 => downloadsPage(
+          library.downloadCatalog,
+          (d, e) => _watch(library.byId[d.id] ?? d, null, e),
+        ),
         _ => Settings(widget.preferences),
       };
       return Scaffold(

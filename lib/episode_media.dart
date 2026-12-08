@@ -1,12 +1,34 @@
 import 'src/rust/api/library.dart';
 
+String playbackClock(int ms) {
+  final seconds = ms ~/ 1000;
+  return '${seconds ~/ 60}:${(seconds % 60).toString().padLeft(2, '0')}';
+}
+
 extension DramaPlayback on Drama {
-  Drama forPlayback(Map<String, dynamic> renditions) {
+  Iterable<Episode> get fullEpisodes => episodes.where((e) => e.isFullLength);
+
+  Drama forPlayback(
+    Map<String, dynamic> renditions, {
+    List<Episode> supplemental = const [],
+  }) {
     final order = publishedIds ?? [for (final episode in episodes) episode.id];
-    final full = {
+    final media = {
       for (final e in episodes)
-        if (e.isFullLength && e.sha256 != null && (e.bytes ?? 0) > 0) e.id: e,
+        if ((e.isFullLength || e.isPreview) &&
+            e.sha256 != null &&
+            (e.bytes ?? 0) > 0)
+          e.id: e,
     };
+    for (final e in supplemental) {
+      if (!order.contains(e.id) ||
+          !e.isFullLength ||
+          e.sha256 == null ||
+          (e.bytes ?? 0) <= 0) {
+        throw const FormatException('Invalid supplemental episode');
+      }
+      if (media[e.id]?.isFullLength != true) media[e.id] = e;
+    }
     return Drama(
       id: id,
       title: title,
@@ -18,7 +40,7 @@ extension DramaPlayback on Drama {
       publishedIds: order,
       episodes: [
         for (final id in order)
-          if (full[id] case final episode?)
+          if (media[id] case final episode?)
             episode.withPlaybackRenditions(renditions),
       ],
     );
@@ -46,7 +68,8 @@ extension DramaPlayback on Drama {
         : first
         ? order.firstOrNull
         : order.lastOrNull;
-    return id == null ? null : startingIndex(selectedId: id);
+    final index = episodes.indexWhere((e) => e.id == id && e.isFullLength);
+    return index < 0 ? null : index;
   }
 
   int? adjacentSeasonEpisode(Drama adjacent, int offset) {
@@ -79,6 +102,9 @@ extension DramaPlayback on Drama {
     final index = episodes.indexWhere(
       (e) => e.id == (selectedId ?? last?.episode),
     );
+    if (index >= 0 && selectedId != null && episodes[index].isPreview) {
+      return index;
+    }
     if (index >= 0 && episodes[index].isFullLength) {
       if (selectedId == null &&
           last != null &&
@@ -95,6 +121,13 @@ extension DramaPlayback on Drama {
 }
 
 extension EpisodeMedia on Episode {
+  bool get isPreview =>
+      page != null &&
+      (durationMs ?? 0) > 0 &&
+      (listedMs ?? 0) > durationMs! + 1000 &&
+      sha256 != null &&
+      (bytes ?? 0) > 0;
+
   bool get isFullLength =>
       listedMs != null &&
       listedMs! > 0 &&
@@ -107,6 +140,9 @@ extension EpisodeMedia on Episode {
       prior.episode == id &&
       prior.durationMs > 0 &&
       prior.durationMs + 1000 < durationMs!;
+
+  bool hasLongerHistory(Progress prior) =>
+      isPreview && prior.episode == id && prior.durationMs > durationMs! + 1000;
 
   Episode withEncoding(VideoEncoding file) => Episode(
     id: id,

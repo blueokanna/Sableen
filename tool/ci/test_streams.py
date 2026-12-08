@@ -11,10 +11,24 @@ from refresh_catalogs import (HONGGUO, Publication, SeasonIdentity, apply_season
                               published_video, quality_files, season_identity)
 from check_streams import (EPISODES_PER_SHARD, complete_series, probe_url, require_full_inventory, verification_plan,
                            verify_catalogs)
-from source_http import fetch_https
+from source_http import fetch_https, verify_seek_ranges
+from audit_public import matching_previews
+from tempfile import TemporaryDirectory
 
 
 class PublicEpisodeTests(unittest.TestCase):
+    def test_refresh_preview_requires_the_same_bytes_page_duration_and_position(self):
+        old = {'id': '21', 'url': 'old', 'page': 'player', 'sha256': 'a' * 64, 'durationMs': 10080,
+               'bytes': 200, 'listedMs': 115000}
+        file = {'matches_duration': False, 'codec': 'avc1', 'sha256': old['sha256'], 'measured_ms': 10000,
+                'bytes': 200, 'range_offsets': [0], 'url': 'new'}
+        drama = {'published_ids': ['21', '22'], 'episodes': [old]}
+        row = {'files': [file], 'page': 'player', 'episode_number': 1, 'listed_ms': 115000}
+        self.assertEqual(list(matching_previews(drama, {'episodes': [row]})), [(old, file)])
+        for changed in [dict(row, page='other'), dict(row, episode_number=2), dict(row, listed_ms=98000),
+                        dict(row, files=[dict(file, sha256='b' * 64)])]:
+            self.assertEqual(list(matching_previews(drama, {'episodes': [changed]})), [])
+
     def test_season_order_requires_agreement_between_the_public_group_and_sequel(self):
         detail = f'{HONGGUO}/detail?series_id=22'
         group = f'{HONGGUO}/#series-group-11'
@@ -182,13 +196,18 @@ class PublicEpisodeTests(unittest.TestCase):
     def test_source_shards_cover_every_episode_and_reject_incomplete_input(self):
         count = 2 * EPISODES_PER_SHARD + 1
         ids = [str(n) for n in range(count)]
-        records = [{'id': item, 'sha256': 'a' * 64, 'bytes': 10, 'durationMs': 2000, 'listedMs': 2000}
+        records = [{'id': item, 'sha256': f'{int(item):064x}', 'bytes': 10, 'durationMs': 2000, 'listedMs': 2000}
                    for item in ids]
         show = {'id': '11', 'episode_count': count, 'published_ids': ids, 'episodes': records}
         catalogs = {'hongguo': [show], 'comic': [dict(show, id='12')]}
+        with self.assertRaisesRegex(ValueError, 'invalid episode inventory'):
+            require_full_inventory({'hongguo': [dict(show, episode_count=0, published_ids=[], episodes=[])]})
         require_full_inventory(catalogs)
         expected = [f'{category}-{offset}' for category in catalogs for offset in range(0, count, EPISODES_PER_SHARD)]
         self.assertEqual(verification_plan(catalogs), expected)
+        records[-1]['encodings'] = [{'sha256': records[0]['sha256']}]
+        with self.assertRaisesRegex(ValueError, 'share media'):
+            require_full_inventory(catalogs)
         records.pop()
         records[0]['durationMs'] = 1
         with self.assertRaisesRegex(ValueError, '1 missing, 1 without full media'):
@@ -210,8 +229,16 @@ class PublicEpisodeTests(unittest.TestCase):
                                 ('access-control-expose-headers', ['Content-Length']),
                                 ('content-range', ['bytes 199-199/201'])]:
                 with self.subTest(name=name), patch.dict(headers, {name: value}):
-                    with self.assertRaisesRegex(ValueError, 'browser-readable byte range'):
+                    with self.assertRaisesRegex(ValueError, 'byte range'):
                         fetch_https(url, limit=1, timeout=3, browser_range_size=200)
+
+    def test_seek_compares_the_middle_range_to_the_complete_response(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / 'bytes'
+            path.write_bytes(b'a' * 4096 + b'b' * 4096 + b'c' * 4096)
+            with patch('source_http.fetch_https', side_effect=[(206, b'a' * 4096), (206, b'a' * 4096)]):
+                with self.assertRaisesRegex(ValueError, 'offset 4096'):
+                    verify_seek_ranges('https://cdn.example.org/test.mp4', path)
 
     def test_shard_requires_its_episode_to_match_the_verified_season_position(self):
         count = EPISODES_PER_SHARD + 1

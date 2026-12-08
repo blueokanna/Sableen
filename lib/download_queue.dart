@@ -11,9 +11,26 @@ import 'package:path_provider/path_provider.dart';
 import 'src/rust/api/library.dart';
 import 'download_status.dart';
 import 'episode_media.dart';
+import 'publisher_stream.dart';
 export 'download_status.dart';
 
-String mediaUrl(Episode episode) => episode.url;
+Future<String> mediaUrl(Episode episode) async {
+  if (!isPublisherEpisode(episode)) return episode.url;
+  final client = HttpClient()..connectionTimeout = const Duration(seconds: 15);
+  try {
+    final proxy = await DownloadQueue._systemRoute(Uri.parse(episode.url))
+        .timeout(const Duration(seconds: 12));
+    client.findProxy = (_) => proxy;
+    final playlist = await publisherPlaylist(client, episode);
+    final mediaProxy = await DownloadQueue._systemRoute(playlist)
+        .timeout(const Duration(seconds: 12));
+    client.findProxy = (_) => mediaProxy;
+    await publisherSegments(client, playlist, episode.durationMs!);
+    return playlist.toString();
+  } finally {
+    client.close(force: true);
+  }
+}
 
 class EpisodeDownload {
   EpisodeDownload(this.title, this.episode);
@@ -75,7 +92,9 @@ class DownloadQueue extends ChangeNotifier {
       throw const FormatException('SHA-256');
     }
     final root = await directory();
-    return File('${root.path}/episodes/$hash.mp4');
+    return File(
+      '${root.path}/episodes/$hash.${isPublisherEpisode(episode) ? 'ts' : 'mp4'}',
+    );
   }
 
   Future<String?> localPath(Episode episode) async {
@@ -132,7 +151,7 @@ class DownloadQueue extends ChangeNotifier {
             ..parts = file,
         );
       } else if (file is File &&
-          name == '$hash.mp4' &&
+          name == '$hash.${isPublisherEpisode(episode) ? 'ts' : 'mp4'}' &&
           await localPath(episode) != null) {
         found.add(hash);
         final job = jobs.putIfAbsent(
@@ -270,6 +289,7 @@ class DownloadQueue extends ChangeNotifier {
       lock = await _lock(target);
       _active(job, generation);
       if (await localPath(episode) == null) {
+        _active(job, generation);
         final parts = job.parts = await Directory(
           '${target.parent.path}/${episode.sha256}.parts',
         ).create();
@@ -392,15 +412,38 @@ class DownloadQueue extends ChangeNotifier {
       ..findProxy = (_) => proxy;
     job.client = client;
     try {
+      if (isPublisherEpisode(job.episode)) {
+        client.autoUncompress = true;
+        final playlist = await publisherPlaylist(client, job.episode);
+        final mediaProxy = await route(playlist)
+            .timeout(const Duration(seconds: 12));
+        client.findProxy = (_) => mediaProxy;
+        final segments = await publisherSegments(
+          client,
+          playlist,
+          job.episode.durationMs!,
+        );
+        client.autoUncompress = false;
+        return await _downloadSegments(job, generation, client, segments, work);
+      }
       final size = job.episode.bytes!;
       final split =
           size >= 1024 * 1024 &&
           !await File('${work.path}/0-$size.part').exists();
+      var partitions = 1;
+      if (split) {
+        // Previous versions wrote two halves. Continue either half at its saved offset.
+        final middle = size ~/ 2;
+        final legacy =
+            await File('${work.path}/0-$middle.part').exists() ||
+            await File('${work.path}/$middle-$size.part').exists();
+        partitions = legacy ? 2 : 8;
+      }
       try {
-        return await _fetch(job, generation, client, url, work, split);
+        return await _fetch(job, generation, client, url, work, partitions);
       } on _RangeIgnored {
         _active(job, generation);
-        return await _fetch(job, generation, client, url, work, false);
+        return await _fetch(job, generation, client, url, work, 1);
       }
     } finally {
       client.close(force: true);
@@ -412,7 +455,103 @@ class DownloadQueue extends ChangeNotifier {
       error is HttpException ||
       error is SocketException ||
       error is TimeoutException ||
-      error is _BadResponse && [500, 502, 503, 504].contains(error.status);
+      error is _BadResponse &&
+          [408, 429, 500, 502, 503, 504].contains(error.status);
+
+  Future<List<File>> _downloadSegments(
+    EpisodeDownload job,
+    int generation,
+    HttpClient client,
+    List<Uri> segments,
+    Directory work,
+  ) async {
+    final files = [
+      for (var i = 0; i < segments.length; i++)
+        File('${work.path}/segment-$i.ts'),
+    ];
+    final size = job.episode.bytes!;
+    final pending = <int>[];
+    for (final (i, file) in files.indexed) {
+      _active(job, generation);
+      final stat = await file.stat();
+      if (stat.type == FileSystemEntityType.notFound) {
+        pending.add(i);
+      } else if (stat.type != FileSystemEntityType.file ||
+          stat.size == 0 ||
+          stat.size % 188 != 0 ||
+          job.received + stat.size > size) {
+        throw const FormatException('Invalid saved segment');
+      } else {
+        job.received += stat.size;
+      }
+    }
+    _changed();
+    var next = 0;
+    Future<void> worker() async {
+      while (next < pending.length) {
+        _active(job, generation);
+        final i = pending[next++];
+        final file = files[i];
+        for (var attempt = 0; ; attempt++) {
+          _active(job, generation);
+          final temp = File('${file.path}.tmp');
+          var received = 0;
+          HttpClientRequest? request;
+          HttpClientResponse? unread;
+          try {
+            const timeout = Duration(seconds: 15);
+            request = await client.getUrl(segments[i]).timeout(timeout);
+            request.followRedirects = false;
+            request.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
+            final response = unread = await request.close().timeout(timeout);
+            if (response.statusCode != 200) {
+              throw _BadResponse(response.statusCode);
+            }
+            final output = await temp.open(mode: FileMode.write);
+            try {
+              unread = null;
+              await for (final chunk in response.timeout(timeout)) {
+                _active(job, generation);
+                if (job.received + chunk.length > size) {
+                  throw const FormatException('Excess segment data');
+                }
+                if (received == 0 && chunk.isNotEmpty && chunk.first != 0x47) {
+                  throw const FormatException('Invalid transport stream');
+                }
+                received += chunk.length;
+                job.received += chunk.length;
+                await output.writeFrom(chunk);
+                _changed();
+              }
+            } finally {
+              await output.close();
+            }
+            if (received == 0 ||
+                received % 188 != 0 ||
+                (response.contentLength >= 0 &&
+                    received != response.contentLength)) {
+              throw const HttpException('Incomplete segment');
+            }
+            await temp.rename(file.path);
+            break;
+          } catch (error) {
+            job.received -= received;
+            _active(job, generation);
+            if (!_transient(error) || attempt >= 2) rethrow;
+            await Future<void>.delayed(Duration(milliseconds: 300 << attempt));
+          } finally {
+            request?.abort();
+            if (unread != null) await unread.listen(null).cancel();
+          }
+        }
+      }
+    }
+
+    await Future.wait([
+      for (var i = 0; i < 8 && i < segments.length; i++) worker(),
+    ]);
+    return files;
+  }
 
   Future<List<File>> _fetch(
     EpisodeDownload job,
@@ -420,14 +559,22 @@ class DownloadQueue extends ChangeNotifier {
     HttpClient client,
     Uri url,
     Directory work,
-    bool split,
+    int partitions,
   ) async {
     final size = job.episode.bytes!;
-    final ranges = split ? [(0, size ~/ 2), (size ~/ 2, size)] : [(0, size)];
     job.received = 0;
     return Future.wait([
-      for (final (start, end) in ranges)
-        _part(job, generation, client, url, work, start, end, split),
+      for (var i = 0; i < partitions; i++)
+        _part(
+          job,
+          generation,
+          client,
+          url,
+          work,
+          size * i ~/ partitions,
+          size * (i + 1) ~/ partitions,
+          partitions > 1,
+        ),
     ], eagerError: false);
   }
 

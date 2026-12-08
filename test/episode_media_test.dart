@@ -2,10 +2,167 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:sableen/episode_media.dart';
 import 'package:sableen/episode_picker.dart';
+import 'package:sableen/hongguo_guest.dart';
 import 'package:sableen/player_sheet.dart';
 import 'package:sableen/src/rust/api/library.dart';
 
 void main() {
+  test('The guest index rejects a player page for a different series', () {
+    expect(
+      () => HongguoGuestPages.parse('''
+        {"version":1,"series":{"100":{"1":"https://hongguoduanju.com/player/200"}}}
+      '''),
+      throwsFormatException,
+    );
+  });
+
+  testWidgets('Official guest pages and local previews have separate actions', (
+    tester,
+  ) async {
+    const drama = Drama(
+      id: '100',
+      title: '游客剧集',
+      tags: [],
+      publishedIds: ['1', '2', '3'],
+      episodes: [
+        Episode(
+          id: '1',
+          title: '第1集',
+          url: 'https://example.org/preview.mp4',
+          page: 'https://hongguoduanju.com/player/100',
+          durationMs: 10000,
+          listedMs: 120000,
+          bytes: 1000,
+          sha256: 'preview',
+        ),
+      ],
+    );
+    final pages = HongguoGuestPages.parse('''
+      {"version":1,"series":{"100":{
+        "1":"https://hongguoduanju.com/player/100",
+        "2":"https://hongguoduanju.com/player/100/v1_abcdefgh"
+      }}}
+    ''');
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: EpisodePicker(drama: drama, guestPages: pages),
+        ),
+      ),
+    );
+    expect(find.text('播放片段'), findsOneWidget);
+    expect(find.byTooltip('官网观看'), findsOneWidget);
+    final second = tester.widget<ListTile>(
+      find.widgetWithText(ListTile, '第2集'),
+    );
+    expect(second.enabled, isTrue);
+    expect(second.onTap, isNotNull);
+    expect(find.widgetWithText(ListTile, '官网观看'), findsOneWidget);
+    final third = tester.widget<ListTile>(find.widgetWithText(ListTile, '第3集'));
+    expect(third.enabled, isFalse);
+    expect(third.onTap, isNull);
+  });
+
+  testWidgets(
+    'Measured full episodes replace the preview in the native episode picker',
+    (tester) async {
+      final ids = List.generate(96, (i) => '${i + 1}');
+      final drama = Drama(
+        id: '7706512650816982040',
+        title: '少夫人来自东北3',
+        tags: [],
+        episodeCount: 96,
+        publishedIds: ids,
+        episodes: const [
+          Episode(
+            id: '1',
+            title: '第1集 · 10 秒片段',
+            url: 'https://example.org/preview.mp4',
+            page: 'https://example.org/player',
+            bytes: 1000,
+            sha256: 'preview',
+            durationMs: 10000,
+            listedMs: 178000,
+          ),
+        ],
+      );
+      final season = drama.forPlayback(
+        {},
+        supplemental: const [
+          Episode(
+            id: '1',
+            title: '第1集',
+            url: 'https://example.org/episode-1',
+            durationMs: 179680,
+            listedMs: 179000,
+            bytes: 2000,
+            sha256: 'full',
+          ),
+        ],
+      );
+      expect(season.fullEpisodes.single.durationMs, 179680);
+      EpisodeChoice? result;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => TextButton(
+                onPressed: () async {
+                  result = await showPlayerSheet<EpisodeChoice>(
+                    context: context,
+                    rotated: false,
+                    builder: (_) => EpisodePicker(drama: season),
+                  );
+                },
+                child: const Text('Open'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Open'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('第1集'));
+      await tester.pumpAndSettle();
+      expect(result, (season: season, index: 0));
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
+  );
+  testWidgets('Edition switch uses the selected publisher’s episode list', (
+    tester,
+  ) async {
+    Drama edition(String id, int count) => Drama(
+      id: id,
+      title: '同一部剧',
+      tags: const [],
+      episodeCount: count,
+      publishedIds: List.generate(count, (i) => '$id-${i + 1}'),
+      episodes: const [],
+    );
+    final original = edition('original', 102);
+    final flick = edition('flick', 103);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: EpisodePicker(
+            drama: flick,
+            editionsFor: (_) => [original, flick],
+          ),
+        ),
+      ),
+    );
+    expect(find.text('全 103 集 · 正片 0 集'), findsOneWidget);
+    await tester.tap(find.text('红果 102 集'));
+    await tester.pumpAndSettle();
+    expect(find.text('全 102 集 · 正片 0 集'), findsOneWidget);
+    await tester.tap(find.text('1–15'));
+    await tester.pumpAndSettle();
+    expect(find.text('91–102'), findsOneWidget);
+    await tester.tap(find.text('FlickReels 103 集'));
+    await tester.pumpAndSettle();
+    expect(find.text('全 103 集 · 正片 0 集'), findsOneWidget);
+    expect(find.text('第1集'), findsOneWidget);
+  });
   testWidgets(
     'Season switching preserves published gaps on mobile and desktop',
     (tester) async {
@@ -87,7 +244,7 @@ void main() {
         await tester.tap(find.text('第2集'));
         await tester.pumpAndSettle();
         expect(choice?.season.id, second.id);
-        expect(choice?.index, 0);
+        expect(choice?.index, second.episodes.indexWhere((e) => e.id == '2'));
       }
     },
   );
@@ -145,6 +302,7 @@ void main() {
         title: id,
         url: 'https://example.org/$id.mp4',
         durationMs: measured,
+        page: 'https://example.org/player/$id',
         listedMs: listed,
         bytes: fingerprinted ? 1000 : null,
         sha256: fingerprinted ? 'a' * 64 : null,
@@ -163,12 +321,15 @@ void main() {
           file('5', 90000, 90000, fingerprinted: false),
         ],
       ).forPlayback({});
-      expect(show.episodes.map((e) => e.id), ['2', '4']);
+      expect(show.episodes.map((e) => e.id), ['1', '2', '4']);
+      expect(show.fullEpisodes.map((e) => e.id), ['2', '4']);
+      expect(show.boundaryEpisode(first: true), isNull);
       expect(show.publishedIds, ['1', '2', '3', '4', '5']);
-      expect(show.nextEpisodeIndex(0), isNull);
+      expect(show.nextEpisodeIndex(1), isNull);
       expect(show.previousEpisodeIndex(1), isNull);
       expect(show.endsSeasonAt(1), isFalse);
-      expect(show.startingIndex(selectedId: '1'), isNull);
+      expect(show.startingIndex(selectedId: '1'), 0);
+      expect(show.startingIndex(), 1);
       final legacy = Drama(
         id: 'old',
         title: 'Old',
@@ -207,10 +368,36 @@ void main() {
     expect(drama.endsSeasonAt(1), isTrue);
     await tester.pumpWidget(
       MaterialApp(
-        home: Scaffold(body: EpisodePicker(drama: drama, current: 1)),
+        home: Scaffold(
+          body: EpisodePicker(
+            drama: drama,
+            current: 1,
+            history: const [
+              Progress(
+                drama: 'show',
+                episode: 'id-785',
+                positionMs: 65500,
+                durationMs: 120000,
+                watchedMs: 4000,
+                updated: 1,
+                completed: false,
+              ),
+              Progress(
+                drama: 'show',
+                episode: 'id-2',
+                positionMs: 10000,
+                durationMs: 10000,
+                watchedMs: 10000,
+                updated: 2,
+                completed: true,
+              ),
+            ],
+          ),
+        ),
       ),
     );
     expect(find.text('781–785'), findsOneWidget);
+    expect(find.text('续播 1:05'), findsOneWidget);
     expect(
       tester.widget<ListTile>(find.widgetWithText(ListTile, '第785集')).selected,
       isTrue,
@@ -227,6 +414,7 @@ void main() {
       tester.widget<ListTile>(find.widgetWithText(ListTile, '第2集')).enabled,
       isTrue,
     );
+    expect(find.text('已看完'), findsNothing);
   });
   test('Offline playback uses the selected encoding’s verified bytes', () {
     final primary = VideoEncoding(

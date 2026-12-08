@@ -40,10 +40,13 @@ void main() {
     );
     var empty = true;
     final ranges = <String>[];
+    final allEight = Completer<void>();
     server.listen((request) async {
       final res = request.response;
       final range = request.headers.value('range')!;
       ranges.add(range);
+      if (ranges.length == 8) allEight.complete();
+      await allEight.future.timeout(const Duration(seconds: 10));
       final match = RegExp(r'^bytes=(\d+)-(\d+)$').firstMatch(range)!;
       final start = int.parse(match[1]!), end = int.parse(match[2]!);
       res.statusCode = 206;
@@ -82,6 +85,14 @@ void main() {
     expect(job.error, isEmpty);
     expect(job.state, DownloadState.saved);
     expect(job.received, data.length);
+    for (var i = 0; i < 8; i++) {
+      expect(
+        ranges,
+        contains(
+          'bytes=${i * data.length ~/ 8}-${(i + 1) * data.length ~/ 8 - 1}',
+        ),
+      );
+    }
     expect(ranges.length, greaterThan(2));
     final saved = File((await queue.localPath(episode))!);
     expect(await sha256.bind(saved.openRead()).first, sha256.convert(data));

@@ -90,6 +90,14 @@ def catalog_inventory(catalogs=None):
     ]
 
 
+def find_catalog_title(catalogs, series_id):
+    matches = [(category, drama) for category, titles in catalogs.items()
+               for drama in titles if drama['id'] == series_id]
+    if len(matches) != 1:
+        raise ValueError(f'Expected one catalog title for series {series_id}, found {len(matches)}')
+    return matches[0]
+
+
 def check_inventory(feed, inventory):
     expected = {series['seriesId']: series['episodeIds'] for series in inventory}
     errors = []
@@ -117,12 +125,17 @@ def main():
     commands = parser.add_subparsers(dest='command', required=True)
     export = commands.add_parser('inventory', help='Export the committed catalog IDs in episode order')
     export.add_argument('output', type=Path)
+    export.add_argument('--series', metavar='SERIES_ID', help='Export the IDs for one title')
     check = commands.add_parser('check', help='Check committed IDs and contiguous additions in a publisher feed')
     check.add_argument('url', nargs='?', default=os.environ.get('SABLEEN_PUBLISHER_FEED'))
     args = parser.parse_args()
     try:
         inventory = catalog_inventory()
         if args.command == 'inventory':
+            if args.series is not None:
+                inventory = [series for series in inventory if series['seriesId'] == args.series]
+                if len(inventory) != 1:
+                    raise ValueError(f'Expected one catalog title for series {args.series}, found {len(inventory)}')
             data = json.dumps({'version': 1, 'series': inventory}, ensure_ascii=False, indent=2) + '\n'
             with args.output.open('x', encoding='utf-8') as stream:
                 stream.write(data)

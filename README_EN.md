@@ -4,11 +4,19 @@
 
 Sableen is an independently maintained, cross-platform player for Chinese short dramas and animated series. Flutter provides the interface and playback controls. The Rust core parses catalogs, validates media records and encodes viewing history. The current version offers guest access and stores viewing history and preferences on the device.
 
-**Catalog status.** The two bundled catalogs list 1,596 episodes across 20 live-action titles and 6,804 across 20 animated titles. All 40 media records describe first-episode previews. Comparing the recorded video durations with the publisher’s listed durations gives **0 full episodes**. This snapshot does not meet the stable release requirements. [Live-action catalog](assets/catalogs/hongguo.json) · [Animated catalog](assets/catalogs/comic.json)
+**Catalog status.** The bundled catalogs list 1,596 episodes across 20 live-action titles and 6,804 across 20 animated titles. All 40 titles link to the first three episodes on Hongguo’s official website. In the native player, guests can play episodes 1–12 of *The Lady from the Northeast Season 3* and episodes 1–19 of the FlickReels edition of *Reborn at 18: The Great-Grandma Takes Charge Season 5*. Of the remaining 38 titles, 37 have a ten-second first-episode preview. [Live-action catalog](assets/catalogs/hongguo.json) · [Animated catalog](assets/catalogs/comic.json) · [Hongguo player links](assets/publishers/hongguo-guests.json) · [FlickReels records](assets/publishers/flickreels.json)
+
+Hongguo lists 102 episodes for *Reborn at 18* season 5 and FlickReels lists 103. The episode picker lets viewers switch editions and saves progress using each edition’s own episode order.
 
 <p align="center"><img src="docs/theater.webp" alt="The theater at phone and desktop widths" width="900"></p>
 
 ## Playback and offline storage
+
+In the episode picker, select “官网观看” or the external-link icon to watch that episode on Hongguo’s official website in a browser. Sableen requires no sign-in. The website controls episode availability, playback requirements and viewing progress there. Sableen verifies each link against the title and episode number published by Hongguo, following Hongguo Open Player’s approach to official episode listings. [Reference project](https://github.com/zfdang/hongguo-open-player/tree/e2694baa1cb1e41d42fc9c1cf9a59cc7d46129be)
+
+Episodes 1–12 of *The Lady from the Northeast Season 3* (《少夫人来自东北3》) use public HLS streams from FlickReels in Sableen’s native 9:16 player. The player supports seeking, resume and offline playback after the downloaded segments pass whole-episode verification. The publisher’s guest pages for episodes 13–96 direct viewers to its app. Sableen marks episodes with neither an in-app source nor an official player link as “暂无正片”. [Publisher’s episode 1](https://www.flickreels.net/playlist/the-lady-from-the-northeast-season-3/16829/episode-1) · [Episode 96](https://www.flickreels.net/playlist/the-lady-from-the-northeast-season-3/16829/episode-96)
+
+Select an episode marked “播放片段” to play its preview in Sableen. Playback stops at the end of the preview. Episodes with saved Sableen history show a resume time or completion status.
 
 Search by title or genre and combine the results with catalog and favorites filters. Save favorites on this device from the shelf or player. Swipe up or down in fullscreen playback to move to the next or previous episode. On a keyboard, use ↑ for the previous episode, ↓ for the next, Space to play or pause, and ← and → to seek by 10 seconds.
 
@@ -18,7 +26,7 @@ The player supports speed and rendition selection and resumes from local progres
 
 The interface uses `material_ui 1.12.0`, with Material 3 theming, the library’s Expressive icon and elevated button variants, and the newer slider and progress indicator geometry. The native player prefers available hardware decoders. Browsers select their own decoding path. Actual acceleration depends on the device, drivers and codec.
 
-Native downloads follow system proxy settings and process up to two episodes concurrently, with up to two HTTP range requests per episode. Transfers can pause, resume and retry using a cataloged mirror. A file becomes available offline after byte-count and SHA-256 verification. The Web app uses the site’s Cache Storage. Clearing site data removes those copies.
+Native downloads follow system proxy settings and process up to two episodes concurrently. New downloads of at least 1 MiB use eight HTTP ranges. Older two-part transfers resume at their saved offsets. Servers that ignore ranges fall back to a whole-file download. Transfers can pause and retry using a cataloged mirror. A file becomes available offline after byte-count and SHA-256 verification. The Web app uses the site’s Cache Storage. Clearing site data removes those copies.
 
 ## Build and verification
 
@@ -45,9 +53,31 @@ Run the command below with `curl`, FFmpeg and ffprobe installed. The verifier co
 python tool/ci/check_streams.py --require-episodes --report source-measurements.json
 ```
 
+Run `python tool/ci/check_flickreels.py` to fetch fresh guest playlists, decode every audio and video segment, and check each episode’s duration, 1080 × 1920 resolution, byte count and SHA-256. The PLK110 and Windows playback checks reached episode 2 automatically. On the PLK110, episode 2 resumed from history and episode 12 played from Downloads.
+
+Use `--report publisher-measurements.json` to record each result as it completes. To recheck a specific episode, use `--series SERIES_ID --episode NUMBER`. CI runs `--check-catalog` to validate the bundled episode order, media URLs and digests before building, without making network requests.
+
+```sh
+flutter test --no-pub --dart-define=SABLEEN_VERIFY_PLAYBACK=false --dart-define=SABLEEN_VERIFY_PUBLISHER_STREAM=true --name="Guest plays past ten seconds" integration_test/playback_test.dart -d DEVICE
+```
+
+For a publisher feed covering one title, run `python tool/refresh_catalogs.py --series SERIES_ID` to import it, then `python tool/ci/check_streams.py --require-episodes --series SERIES_ID --report season-measurements.json` to verify it. Set `SABLEEN_PUBLISHER_FEED` for both commands. Export its current episode IDs with `python tool/publisher_feed.py inventory --series SERIES_ID inventory.json`.
+
+Run `python tool/ci/audit_public.py --report guest-public.json` locally to inspect the guest player pages linked from each public season. The report records listed and measured durations, the number of frames decoded from start to finish, and HTTP 206 samples from the beginning, middle and end compared with the full download. `full_episodes_observed` counts verified full episodes and `errors` counts probe failures. Release verification also checks catalog coverage and file digests across episodes in each season.
+
+Add `--refresh-matching-previews` to update URLs for byte-identical previews. The tool checks the original player page, episode position, listed duration, size and SHA-256. For a Windows or Android player test, use the SHA-256 of a file corresponding to a `matched_preview_ids` entry in the report and a `DEVICE` ID from `flutter devices`. The test reads the preview from the packaged catalog, plays it, seeks, reaches EOF, restores its history and verifies a download.
+
+```sh
+flutter test --no-pub --dart-define=SABLEEN_VERIFY_PLAYBACK=false --dart-define=SABLEEN_PUBLIC_PROBE_SHA256=SHA256 integration_test/playback_test.dart -d DEVICE
+```
+
+The local Android test used Android Emulator 37.3.10 on Windows, an API 35 x86_64 image and `-gpu host`. It opens the episode picker from the home screen, seeks while paused, leaves the player and resumes through history. On Android it also checks that the native video output is configured.
+
 Use `--probe-url` with HTTPS URLs for the Hongguo home page, rankings, details or players. Detail reports include the declared season count, episode order and public identifiers. Player reports measure the listed files’ duration, dimensions and SHA-256. A reachable player with no listed media reports the verified episode number and an empty `files` array.
 
 Run `python tool/refresh_catalogs.py --season-metadata` to update series membership and season order for the bundled titles. The original title takes the first season position when it shares the official group with an explicitly named second season, matches the sequel’s base title and was published earlier. The command updates the series and season fields.
+
+After updating the catalog, run `python tool/refresh_catalogs.py --guest-pages` to refresh the official player links from Hongguo’s title pages. Package verification checks these links against the bundled titles and episode IDs.
 
 ```sh
 python tool/ci/check_streams.py --probe-url https://hongguoduanju.com/

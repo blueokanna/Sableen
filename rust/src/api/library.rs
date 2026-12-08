@@ -188,7 +188,7 @@ pub fn parse_catalog(bytes: Vec<u8>) -> Result<Vec<Drama>, String> {
                 .enumerate()
                 .any(|(index, tag)| !valid_text(tag, 72) || drama.tags[..index].contains(tag))
             || drama.cover.as_ref().is_some_and(|s| !valid_address(s))
-            || drama.episodes.is_empty()
+            || (drama.episodes.is_empty() && drama.published_ids.as_ref().is_none_or(Vec::is_empty))
             || drama.episodes.len() > MAX_SEASON_EPISODES
             || drama.episode_count.is_some_and(|total| {
                 !(drama.episodes.len()..=MAX_SEASON_EPISODES).contains(&(total as usize))
@@ -224,6 +224,7 @@ pub fn parse_catalog(bytes: Vec<u8>) -> Result<Vec<Drama>, String> {
             return Err("episode list".into());
         }
         let series_page = format!("https://hongguoduanju.com/player/{}", drama.id);
+        let mut full_media = HashMap::new();
         for ep in &drama.episodes {
             if !valid_text(&ep.id, 96)
                 || !episodes.insert(&ep.id)
@@ -256,6 +257,21 @@ pub fn parse_catalog(bytes: Vec<u8>) -> Result<Vec<Drama>, String> {
                 })
             {
                 return Err("episode".into());
+            }
+            if matches!((ep.duration_ms, ep.listed_ms), (Some(actual), Some(listed)) if listed > 0 && actual.abs_diff(listed) <= 1000)
+            {
+                for hash in ep
+                    .sha256
+                    .iter()
+                    .chain(ep.encodings.iter().flatten().map(|file| &file.sha256))
+                {
+                    if full_media
+                        .insert(hash, &ep.id)
+                        .is_some_and(|previous| previous != &ep.id)
+                    {
+                        return Err("same full media for different episodes".into());
+                    }
+                }
             }
         }
     }

@@ -3,6 +3,8 @@ import 'dart:math' as math;
 import 'package:material_ui/material_ui.dart';
 
 import 'design.dart';
+import 'episode_media.dart';
+import 'hongguo_guest.dart';
 import 'src/rust/api/library.dart';
 
 typedef EpisodeChoice = ({Drama season, int index});
@@ -13,12 +15,18 @@ class EpisodePicker extends StatefulWidget {
     required this.drama,
     this.current,
     this.seasons = const [],
+    this.editionsFor,
+    this.history = const [],
+    this.guestPages = const HongguoGuestPages.empty(),
     this.selectSeasonFirst = false,
   });
 
   final Drama drama;
   final int? current;
   final List<Drama> seasons;
+  final List<Drama> Function(Drama)? editionsFor;
+  final List<Progress> history;
+  final HongguoGuestPages guestPages;
   final bool selectSeasonFirst;
 
   @override
@@ -47,7 +55,12 @@ class _EpisodePickerState extends State<EpisodePicker> {
   @override
   Widget build(BuildContext context) {
     final order = published;
+    final editions = widget.editionsFor?.call(season) ?? const <Drama>[];
     final files = {for (final (i, episode) in episodes.indexed) episode.id: i};
+    final progressById = {
+      for (final p in widget.history)
+        if (p.drama == season.id) p.episode: p,
+    };
     final start = group * pageSize;
     final selected = current;
     String range(int i) =>
@@ -66,7 +79,7 @@ class _EpisodePickerState extends State<EpisodePicker> {
               : Text(
                   [
                     if (season.episodeCount case final count?) '全 $count 集',
-                    '正片 ${episodes.length} 集',
+                    '正片 ${season.fullEpisodes.length} 集',
                   ].join(' · '),
                 ),
           trailing: choosingSeason || order.length <= pageSize
@@ -81,6 +94,24 @@ class _EpisodePickerState extends State<EpisodePicker> {
                   label: Text(range(group)),
                 ),
         ),
+        if (!choosingSeason && editions.length > 1)
+          SegmentedButton<String>(
+            segments: [
+              for (final e in editions)
+                ButtonSegment(
+                  value: e.id,
+                  label: Text(
+                    '${e == editions.first ? context.zh('红果', '紅果') : 'FlickReels'} ${e.episodeCount} 集',
+                  ),
+                ),
+            ],
+            selected: {season.id},
+            onSelectionChanged: (ids) => setState(() {
+              season = editions.firstWhere((e) => e.id == ids.single);
+              group = _currentGroup();
+              choosingGroup = false;
+            }),
+          ),
         if (widget.seasons.length > 1)
           Align(
             alignment: AlignmentDirectional.centerStart,
@@ -115,7 +146,7 @@ class _EpisodePickerState extends State<EpisodePicker> {
                       ),
                       title: Text('第 ${next.seasonNumber} 季 · ${next.title}'),
                       subtitle: Text(
-                        '正片 ${next.episodes.length} / ${next.episodeCount ?? next.episodes.length} 集',
+                        '正片 ${next.fullEpisodes.length} / ${next.episodeCount ?? next.episodes.length} 集',
                       ),
                       onTap: () => setState(() {
                         season = next;
@@ -153,13 +184,32 @@ class _EpisodePickerState extends State<EpisodePicker> {
                   shrinkWrap: true,
                   itemCount: math.min(pageSize, order.length - start),
                   itemBuilder: (context, row) {
-                    final index = files[order[start + row]];
+                    final id = order[start + row];
+                    final index = files[id];
+                    final page = widget.guestPages.episode(season.id, id);
+                    final preview = index != null && episodes[index].isPreview;
+                    final progress = progressById[id];
+                    final hasProgress =
+                        progress != null &&
+                        index != null &&
+                        !episodes[index].replacesShorterCut(progress) &&
+                        !episodes[index].hasLongerHistory(progress);
+                    final details = [
+                      if (preview) '播放片段',
+                      if (hasProgress)
+                        progress.completed
+                            ? '已看完'
+                            : '${context.zh('续播', '續播')} ${playbackClock(progress.positionMs)}',
+                    ];
+                    final official = context.zh('官网观看', '官網觀看');
                     return ListTile(
-                      enabled: index != null,
+                      enabled: index != null || page != null,
                       selected: index != null && index == selected,
                       leading: Icon(
                         index == null
-                            ? Icons.list_alt_outlined
+                            ? page == null
+                                  ? Icons.list_alt_outlined
+                                  : Icons.open_in_new_rounded
                             : index == selected
                             ? Icons.play_arrow_rounded
                             : Icons.play_circle_outline,
@@ -169,11 +219,27 @@ class _EpisodePickerState extends State<EpisodePicker> {
                             ? '第${start + row + 1}集'
                             : episodes[index].title,
                       ),
+                      subtitle: details.isEmpty
+                          ? null
+                          : Text(details.join(' · ')),
                       trailing: index == null
-                          ? Text(context.zh('暂无正片', '暫無正片'))
+                          ? Text(
+                              page == null
+                                  ? context.zh('暂无正片', '暫無正片')
+                                  : official,
+                            )
+                          : page != null
+                          ? IconButton(
+                              tooltip: official,
+                              icon: const Icon(Icons.open_in_new_rounded),
+                              onPressed: () =>
+                                  openHongguoGuestPage(context, page),
+                            )
                           : null,
                       onTap: index == null
-                          ? null
+                          ? page == null
+                                ? null
+                                : () => openHongguoGuestPage(context, page)
                           : () => Navigator.pop(context, (
                               season: season,
                               index: index,

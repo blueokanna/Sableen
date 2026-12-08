@@ -128,6 +128,23 @@ async function test() {
     await Promise.all(cards.map(card => card.waitFor()));
     assert.deepEqual(errors, []);
     if (process.env.SABLEEN_VERIFY_PLAYBACK === 'false') {
+      const preview = charts.findIndex(([, drama]) => !fullEpisodes(drama).some(Boolean));
+      if (preview >= 0) {
+        const count = charts[preview][1].episode_count;
+        await cards[preview].press('Enter');
+        const picker = page.getByRole('dialog');
+        await picker.waitFor();
+        if (count > 15) await picker.getByRole('button', { name: '1–15', exact: true }).waitFor();
+        const drama = charts[preview][1];
+        const guest = JSON.parse(fs.readFileSync(path.join(root, 'assets/assets/publishers/hongguo-guests.json'), 'utf8'));
+        const openGuest = picker.getByRole('button', { name: /官网观看/ }).first();
+        const guestUrl = guest.series[drama.id][drama.published_ids[0]];
+        await context.route(guestUrl, route => route.fulfill({ body: 'Guest player' }));
+        const [guestTab] = await Promise.all([context.waitForEvent('page'), openGuest.press('Enter')]);
+        await guestTab.waitForURL(guestUrl);
+        await guestTab.close();
+        await picker.waitFor();
+      }
       console.log('Web catalog verified. Publisher playback requires successful source verification.');
       return;
     }

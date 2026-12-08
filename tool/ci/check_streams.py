@@ -9,22 +9,37 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from publisher_feed import download_feed, parse_feed
+from publisher_feed import download_feed, find_catalog_title, parse_feed
 from refresh_catalogs import (COMPATIBILITY_CODECS, DETAIL_PAGE, HONGGUO, PLAYER_PAGE, RANK_PAGE, RANKS, ROOT,
                               canonical_public_page, decode_end, episode_sources, fingerprint, has_full_file,
                               listed_ms, media_snapshot, publication, public_encodings, public_season, published_rank,
                               published_series, published_video, video_track)
-from source_http import fetch_https
+from source_http import fetch_https, verify_seek_ranges
 
 
 EPISODES_PER_SHARD = 200
 
 
-def check_file(path, source_hash):
+def decode_complete(path, duration):
+    output = subprocess.check_output([
+        os.environ.get('SABLEEN_FFMPEG', 'ffmpeg'), '-nostdin', '-v', 'error', '-xerror', '-err_detect', 'explode',
+        '-protocol_whitelist', 'file', '-f', 'mov', '-i', str(path), '-map', '0:v:0', '-map', '0:a?',
+        '-progress', 'pipe:1', '-nostats', '-f', 'null', '-',
+    ], text=True, timeout=max(60, duration // 500 + 30))
+    progress = dict(line.split('=', 1) for line in output.splitlines() if '=' in line)
+    frames = int(progress.get('frame', 0))
+    if progress.get('progress') != 'end' or frames < 1:
+        raise ValueError('No complete decode of the video stream')
+    decode_end(path, duration)
+    return frames
+
+
+def check_file(path, source_hash, *, deep=False):
     duration, width, height, codec = video_track(path)
     if codec != 'avc1' and codec not in COMPATIBILITY_CODECS:
         raise ValueError(f'Unsupported playback codec {codec} for {source_hash}')
-    decode_end(path, duration)
+    decode = decode_complete if deep else decode_end
+    decode(path, duration)
     if codec in COMPATIBILITY_CODECS:
         record = json.loads((ROOT.parent / 'renditions/index.json').read_bytes())[source_hash]
         asset = ROOT.parent / 'renditions' / (record['sha256'] + '.mp4')
@@ -33,7 +48,7 @@ def check_file(path, source_hash):
         actual, w, h, tag = video_track(asset)
         if tag != 'avc1' or abs(duration - actual) > 100 or (width, height) != (w, h):
             raise ValueError(f'Converted track differs from source for {source_hash}')
-        decode_end(asset, actual)
+        decode(asset, actual)
     return duration, width, height, codec
 
 
@@ -66,6 +81,12 @@ def check(record, feed=None, public_episodes=None, *, verify_web=False):
                                    public_id=entry.get('publicId') if entry else None)
     if media not in urls:
         raise ValueError(f'Published media changed on {page}')
+    with media_snapshot(media) as path:
+        if any(episode.get(key) != value for key, value in fingerprint(path).items()):
+            raise ValueError(f'Media bytes changed on {page}')
+        measured, width, height, codec = check_file(path, episode['sha256'], deep=verify_web)
+        if verify_web and codec == 'avc1':
+            verify_seek_ranges(media, path)
     for mirror in episode.get('mirrors', []):
         if mirror not in urls:
             raise ValueError(f'Unlisted mirror on {page}')
@@ -73,10 +94,8 @@ def check(record, feed=None, public_episodes=None, *, verify_web=False):
             if (fingerprint(path)['sha256'] != episode['sha256'] or
                     delivery and delivery.hashes.get(mirror, episode['sha256']) != episode['sha256']):
                 raise ValueError(f'Mirror bytes changed on {page}')
-    with media_snapshot(media) as path:
-        if any(episode.get(key) != value for key, value in fingerprint(path).items()):
-            raise ValueError(f'Media bytes changed on {page}')
-        measured, width, height, codec = check_file(path, episode['sha256'])
+            if verify_web and codec == 'avc1':
+                verify_seek_ranges(mirror, path)
     if verify_web and codec == 'avc1':
         for url in [media, *episode.get('mirrors', [])]:
             fetch_https(url, limit=1, timeout=15, browser_range_size=episode['bytes'])
@@ -92,7 +111,9 @@ def check(record, feed=None, public_episodes=None, *, verify_web=False):
         else:
             with media_snapshot(url) as path:
                 fields = fingerprint(path)
-                duration, w, h, tag = check_file(path, fields['sha256'])
+                duration, w, h, tag = check_file(path, fields['sha256'], deep=verify_web)
+                if verify_web and tag == 'avc1':
+                    verify_seek_ranges(url, path)
                 if (abs(duration - measured) > 250 or (tag != 'avc1' and tag not in COMPATIBILITY_CODECS)
                         or (abs(duration - listed) <= 1000) != (abs(measured - listed) <= 1000)):
                     raise ValueError(f'Non-interchangeable encoding on {page}')
@@ -235,7 +256,7 @@ def require_full_inventory(catalogs):
             episodes = drama['episodes']
             actual = {e['id'] for e in episodes}
             required = set(ids)
-            if (len(ids) != drama['episode_count'] or len(required) != len(ids)
+            if (not ids or len(ids) != drama['episode_count'] or len(required) != len(ids)
                     or len(actual) != len(episodes) or actual - required):
                 errors.append(f'{category}/{drama["id"]}: invalid episode inventory')
                 continue
@@ -243,6 +264,13 @@ def require_full_inventory(catalogs):
             incomplete = sum(not has_full_file(e) for e in episodes)
             if missing or incomplete:
                 errors.append(f'{category}/{drama["id"]}: {missing} missing, {incomplete} without full media')
+            owners = {}
+            for episode in episodes:
+                if has_full_file(episode):
+                    for file in [episode, *episode.get('encodings', [])]:
+                        prior = owners.setdefault(file['sha256'], episode['id'])
+                        if prior != episode['id']:
+                            errors.append(f'{category}/{drama["id"]}: episodes {prior} and {episode["id"]} share media')
     if errors:
         raise ValueError('Import complete episode media before verification:\n' + '\n'.join(errors))
 
@@ -341,10 +369,13 @@ def main():
     mode.add_argument('--probe-url', metavar='URL', help='Inspect a Hongguo home, ranking, detail or player page')
     parser.add_argument('--shard', help='Verify one shard from --plan')
     parser.add_argument('--feed-sha256', help='Require the feed snapshot selected by --plan')
+    parser.add_argument('--series', metavar='SERIES_ID', help='Verify one full season independently of the release gate')
     parser.add_argument('--report', type=Path, help='Write verified catalogs and any failure as JSON')
     args = parser.parse_args()
     if (args.shard or args.feed_sha256) and not args.require_episodes:
         parser.error('--shard and --feed-sha256 require --require-episodes')
+    if args.series is not None and (not args.require_episodes or args.shard or args.feed_sha256):
+        parser.error('--series requires --require-episodes and is independent of the release shards')
     probes = ((args.probe_url, probe_url), (args.probe_public, probe_public), (args.probe_season, probe_season))
     diagnostic = next(((url, inspect) for url, inspect in probes if url is not None), None)
     report = {}
@@ -357,6 +388,9 @@ def main():
             print(json.dumps(report, indent=2))
             return
         catalogs = read_catalogs()
+        if args.series is not None:
+            category, title = find_catalog_title(catalogs, args.series)
+            catalogs = {category: [title]}
         feed_url = os.environ.get('SABLEEN_PUBLISHER_FEED')
         if args.require_episodes or args.plan:
             try:

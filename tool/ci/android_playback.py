@@ -10,6 +10,7 @@ from xml.etree import ElementTree
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from refresh_catalogs import has_full_file
+from check_flickreels import ASSET, SOURCES, episode_page, public_stream
 
 
 def screen():
@@ -68,18 +69,22 @@ def reference_frames(episode):
     renditions = Path('assets/renditions')
     converted = json.loads((renditions / 'index.json').read_bytes()).get(episode['sha256'])
     url = str(renditions / (converted['sha256'] + '.mp4')) if converted else episode['url']
+    if url.startswith('https://www.flickreels.net/'):
+        number = int(url.rsplit('episode-', 1)[1])
+        source, = [s for s in json.loads(SOURCES.read_bytes()) if episode_page(s, number) == url]
+        url, _ = public_stream(source, number)
     info = json.loads(subprocess.check_output(['ffprobe', '-v', 'error', '-rw_timeout', '15000000',
         '-select_streams', 'v:0', '-show_entries', 'stream=width,height', '-of', 'json', url], timeout=30))['streams'][0]
     frames = subprocess.check_output(['ffmpeg', '-nostdin', '-v', 'error', '-rw_timeout', '15000000',
-        '-i', url, '-t', '12', '-an', '-vf', 'fps=4,scale=32:32:flags=area', '-pix_fmt', 'rgb24',
-        '-f', 'rawvideo', '-'], timeout=50)
+        '-i', url, '-t', '24', '-an', '-vf', 'fps=4,scale=32:32:flags=area', '-pix_fmt', 'rgb24',
+        '-f', 'rawvideo', '-'], timeout=80)
     stride = 32 * 32 * 3
     if len(frames) % stride or len(frames) < 12 * stride:
         raise RuntimeError('Reference MP4 has insufficient video frames')
     return info['width'] / info['height'], [frames[p:p + stride] for p in range(0, len(frames), stride)]
 
 
-def observe_video(aspect, frames):
+def observe_video(aspect, frames, *, minimum_seconds=0):
     from PIL import Image
     from io import BytesIO
     # Exclude the controls and letterboxing. Downsample the same central region
@@ -94,7 +99,8 @@ def observe_video(aspect, frames):
         raw = subprocess.check_output(['adb', 'exec-out', 'screencap', '-p'], timeout=12)
         with Image.open(BytesIO(raw)) as image:
             w, h = image.size
-            vw, vh = min(w, h * aspect), min(h, w / aspect)
+            frame_w, frame_h = min(w, h * 9 / 16), min(h, w * 16 / 9)
+            vw, vh = min(frame_w, frame_h * aspect), min(frame_h, frame_w / aspect)
             left, top = (w - vw) / 2, (h - vh) / 2
             view = image.convert('RGB').crop((round(left), round(top), round(left + vw), round(top + vh)))
             actual = view.resize((32, 32), Image.Resampling.BOX).crop(region).tobytes()
@@ -103,7 +109,7 @@ def observe_video(aspect, frames):
         if errors[frame] < best:
             best = errors[frame]
             best_screen = raw
-        if errors[frame] < 20:
+        if errors[frame] < 20 and frame / 4 > minimum_seconds:
             if first is None:
                 first = frame
             elif frame >= max(9, first + 3) and sum(abs(a - b) for a, b in zip(signatures[first], signatures[frame])) / len(actual) > 6:
@@ -119,20 +125,32 @@ def main(check_offline=False, catalog_only=False):
     for label, key in [('红果短剧', 'hongguo'), ('红果漫剧', 'comic')]:
         title = json.loads(Path(f'assets/catalogs/{key}.json').read_text('utf8'))['dramas'][0]
         full = {e['id']: e for e in title['episodes'] if has_full_file(e)}
+        editions = {d['id']: d for d in json.loads(ASSET.read_bytes())['dramas']}
+        for source in json.loads(SOURCES.read_bytes()):
+            if source['catalogId'] != title['id']:
+                continue
+            edition = editions[source['editionId']]
+            if edition['id'] != title['id']:
+                if full:
+                    continue
+                title = edition
+            for record in edition['episodes']:
+                full.setdefault(record['id'], record)
         episode = next((full[item] for item in title['published_ids'] if item in full), None)
         tap(wait_for_node(lambda text: label in text, 60))
         title_node = wait_for_node(lambda text: title['title'] in text, 60)
         if catalog_only:
             if episode is None:
                 tap(title_node)
-                wait_for_node(lambda text: '暂无正片' in text, 15)
+                wait_for_node(lambda text: f'全 {title["episode_count"]} 集' in text and '正片 0 集' in text, 15)
                 subprocess.run(['adb', 'shell', 'input', 'keyevent', '4'], check=True)
             continue
         if episode is None:
             raise ValueError(f"No full episode for playback verification of {title['title']}")
         aspect, frames = reference_frames(episode)
+        minimum = 10 if episode['durationMs'] > 15000 else 0
         tap(title_node)
-        width, height = observe_video(aspect, frames)
+        width, height = observe_video(aspect, frames, minimum_seconds=minimum)
         center = ['adb', 'shell', 'input', 'tap', str(width // 2), str(height // 2)]
         subprocess.run(center, check=True)
         wait_for_node(playing, 30)
@@ -143,7 +161,7 @@ def main(check_offline=False, catalog_only=False):
             wait_for_downloads(len(downloaded) + 1)
             subprocess.run(['adb', 'shell', 'input', 'keyevent', '4'], check=True)
             wait_for_node(lambda text: '离线下载' in text, 15)
-            downloaded.append((label, title['title'], aspect, frames))
+            downloaded.append((label, title['title'], aspect, frames, minimum))
         subprocess.run(['adb', 'shell', 'input', 'keyevent', '4'], check=True)
         print(f'Installed release APK played {key}', flush=True)
     if downloaded:
@@ -160,12 +178,12 @@ def main(check_offline=False, catalog_only=False):
                 if time.monotonic() >= deadline:
                     raise RuntimeError('Emulator still has a default network')
                 time.sleep(0.5)
-            for label, title, aspect, frames in downloaded:
+            for label, title, aspect, frames, minimum in downloaded:
                 shell('am', 'force-stop', 'com.example.sableen')
                 shell('am', 'start', '-W', '-n', 'com.example.sableen/.MainActivity')
                 tap(wait_for_node(lambda text: label in text, 30))
                 tap(wait_for_node(lambda text: title in text, 30))
-                observe_video(aspect, frames)
+                observe_video(aspect, frames, minimum_seconds=minimum)
                 print(f'Cold-start offline playback verified: {title}', flush=True)
         finally:
             shell('svc', 'wifi', 'enable')

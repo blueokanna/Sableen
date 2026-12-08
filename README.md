@@ -4,11 +4,19 @@
 
 Sableen 是一个独立维护的跨平台短剧与漫剧客户端。Flutter 负责界面与播放交互，Rust 负责剧单解析、媒体记录验证和历史编码。当前版本提供游客模式，设备内保存观看记录与偏好。
 
-**当前片库**来自仓库内的两份剧单。20 部短剧列有 1,596 集，20 部漫剧列有 6,804 集。40 条媒体记录均为首集片段，按记录时长与发布方标注时长核对，符合正片条件的记录为 **0 条**。当前快照无法通过稳定版片源验收。[短剧剧单](assets/catalogs/hongguo.json) · [漫剧剧单](assets/catalogs/comic.json)
+**当前片库**收录 20 部短剧（1,596 集）和 20 部漫剧（6,804 集）的分集目录。40 部作品的前 3 集均有红果官网观看入口。原生内置播放器另可播放《少夫人来自东北3》第 1–12 集和《十八岁太奶奶驾到，重整家族荣耀第五部》FlickReels 版第 1–19 集。其余 38 部中，37 部收录了 10 秒首集片段。[短剧剧单](assets/catalogs/hongguo.json) · [漫剧剧单](assets/catalogs/comic.json) · [红果官网分集](assets/publishers/hongguo-guests.json) · [FlickReels 分集记录](assets/publishers/flickreels.json)
+
+《十八岁太奶奶驾到，重整家族荣耀第五部》的红果版列有 102 集，FlickReels 版列有 103 集。选集面板可以切换版本，观看进度按各版的集序保存。
 
 <p align="center"><img src="docs/theater.webp" alt="手机与桌面宽度下的剧场界面" width="900"></p>
 
 ## 播放与离线存储
+
+在选集里点「官网观看」或分集右侧的外部链接图标，即可用浏览器打开红果发布的对应分集。Sableen 无需登录，官网当前开放的集数和播放条件以官网为准。官网观看进度由浏览器中的官网处理。分集链接按官网标注的剧目和集序核对，参考了 Hongguo Open Player 的官网分集处理流程。[参考项目](https://github.com/zfdang/hongguo-open-player/tree/e2694baa1cb1e41d42fc9c1cf9a59cc7d46129be)
+
+原生客户端可以在 Sableen 的 9:16 播放器里直接观看《少夫人来自东北3》第 1 至 12 集的 FlickReels 公开 HLS 正片，支持拖动、换集、续播和校验后离线观看。发行方第 13 至 96 集的游客入口提示需使用其 App。Sableen 将缺少本地片源和官网入口的分集标为「暂无正片」。[发行方第 1 集](https://www.flickreels.net/playlist/the-lady-from-the-northeast-season-3/16829/episode-1) · [第 96 集](https://www.flickreels.net/playlist/the-lady-from-the-northeast-season-3/16829/episode-96)
+
+在标有「播放片段」的分集上点行内标题可在 Sableen 播放片段。片段播完后停在片尾。选集面板显示 Sableen 保存的续播时间或「已看完」。
 
 剧场支持按剧名和题材搜索，可同时筛选剧种和本机收藏。海报和播放器都可收藏作品。全屏播放时，上滑切换至下一集，下滑切换至上一集。键盘上，↑ 切换至上一集，↓ 切换至下一集，空格播放或暂停，←、→ 快退或快进 10 秒。
 
@@ -18,7 +26,7 @@ Sableen 是一个独立维护的跨平台短剧与漫剧客户端。Flutter 负�
 
 应用采用 `material_ui 1.12.0`。主题启用 Material 3，并使用库提供的 Expressive 图标按钮与抬升按钮，以及新版滑块和进度指示器。原生播放器优先使用平台可用的硬件解码能力。Web 端由浏览器选择解码路径，实际能力取决于设备、驱动和编码格式。
 
-原生下载队列使用系统代理，最多并发下载两集，每集最多发出两条 Range 请求。任务可暂停、续传，并可在片源失败后尝试登记的镜像。文件通过字节数与 SHA-256 校验后才标记为已保存。Web 端使用当前站点的 Cache Storage，清除站点数据会移除离线副本。
+原生下载队列使用系统代理，最多同时下载两集。新的下载任务对至少 1 MiB 的文件使用八路 HTTP Range；旧版的两段下载可从原位置续传。服务器忽略 Range 时自动改为下载整个文件。任务支持暂停和镜像重试，文件通过字节数与 SHA-256 校验后才标记为已保存。Web 端使用当前站点的 Cache Storage，清除站点数据会移除离线副本。
 
 ## 构建与验证
 
@@ -45,9 +53,31 @@ Windows、Linux、macOS、iOS、Android 和 Web 的编译命令、系统依赖�
 python tool/ci/check_streams.py --require-episodes --report source-measurements.json
 ```
 
+运行 `python tool/ci/check_flickreels.py` 可重新获取游客清单，逐集下载并解码全部音视频，核对时长、1080 × 1920 分辨率、字节数和 SHA-256。PLK110 和 Windows 已实测第 1 集接播第 2 集。PLK110 从历史页恢复了第 2 集的画面，也从下载列表播放了第 12 集。
+
+用 `--report publisher-measurements.json` 保存逐集复核结果。每集完成后都会写入报告，可用 `--series SERIES_ID --episode NUMBER` 补验指定集。`--check-catalog` 在离线状态下验证内置集序、媒体地址和摘要，CI 构建前会运行此检查。
+
+```sh
+flutter test --no-pub --dart-define=SABLEEN_VERIFY_PLAYBACK=false --dart-define=SABLEEN_VERIFY_PUBLISHER_STREAM=true --name="Guest plays past ten seconds" integration_test/playback_test.dart -d DEVICE
+```
+
+拿到单部剧的授权正片清单后，可用 `python tool/refresh_catalogs.py --series SERIES_ID` 单独更新该剧，再用 `python tool/ci/check_streams.py --require-episodes --series SERIES_ID --report season-measurements.json` 验收。两个命令使用同一个 `SABLEEN_PUBLISHER_FEED`。单部验收所需的内置分集 ID 可通过 `python tool/publisher_feed.py inventory --series SERIES_ID inventory.json` 导出。
+
+在本地运行 `python tool/ci/audit_public.py --report guest-public.json`，可逐部检查官网详情页列出的游客播放页。报告记录公开视频的标注时长、实测时长、从头到尾解码的帧数，以及首、中、尾三次 HTTP 206 与完整下载内容的对照结果。`full_episodes_observed` 统计核对通过的完整分集，`errors` 记录本次探测失败数。正式片源验收另会核对剧单覆盖率，以及同一季各集的文件摘要。
+
+加上 `--refresh-matching-previews` 可更新内容一致的片段地址。工具核对原播放页、集序、标注时长、字节数与 SHA-256。要在 Windows 或 Android 设备上测试这些片段，可从报告选取 `matched_preview_ids` 对应文件的 SHA-256，运行下列命令，将 `DEVICE` 换成 `flutter devices` 列出的设备 ID。测试从应用资源读取该片段，验证实际播放、拖动、片尾、历史恢复和下载校验。
+
+```sh
+flutter test --no-pub --dart-define=SABLEEN_VERIFY_PLAYBACK=false --dart-define=SABLEEN_PUBLIC_PROBE_SHA256=SHA256 integration_test/playback_test.dart -d DEVICE
+```
+
+本地 Android 复测使用 Windows 上的 Android Emulator 37.3.10、API 35 x86_64 和 `-gpu host`。测试从首页进入选集，暂停拖动后退出，再从历史页续播，并检查 Android 原生视频输出是否就绪。
+
 `--probe-url` 接受红果官网首页、榜单、详情页和播放器的 HTTPS 地址。详情页报告标注集数、集序及公开分集标识。播放器报告公开文件的实测时长、尺寸和 SHA-256。页面可访问但未列出公开媒体时，报告会保留已核对的集号，`files` 为空。
 
 `python tool/refresh_catalogs.py --season-metadata` 更新现有作品的系列关系和季序。原剧未标季号时，只有在第二季同属一个官网系列、名称与原剧一致且上线时间更晚的情况下，才把原剧排在第一季。该命令只更新系列和季号字段。
+
+更新剧单后，运行 `python tool/refresh_catalogs.py --guest-pages` 从官网详情页刷新公开的分集入口。构建验收会检查这些入口是否归属于剧单中的对应作品和分集。
 
 ```sh
 python tool/ci/check_streams.py --probe-url https://hongguoduanju.com/

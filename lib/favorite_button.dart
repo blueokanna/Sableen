@@ -13,7 +13,8 @@ class FavoriteButton extends StatelessWidget {
   Widget build(BuildContext context) => ValueListenableBuilder(
     valueListenable: library.favorites,
     builder: (context, favorites, _) {
-      final saved = favorites.contains(id);
+      final catalogId = library.catalogId(id);
+      final saved = favorites.contains(catalogId);
       return IconButton.filledTonal(
         isSelected: saved,
         icon: const Icon(Icons.bookmark_border_rounded),
@@ -23,7 +24,7 @@ class FavoriteButton extends StatelessWidget {
             : context.zh('收藏剧目', '收藏劇目'),
         onPressed: () async {
           try {
-            await library.toggleFavorite(id);
+            await library.toggleFavorite(catalogId);
           } catch (_) {
             if (context.mounted) {
               ScaffoldMessenger.of(context).showSnackBar(

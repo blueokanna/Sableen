@@ -1,13 +1,16 @@
+from contextlib import nullcontext
 import json
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from publisher_feed import check_inventory, parse_feed
 from check_streams import check
-from refresh_catalogs import HONGGUO, Publication, episode_sources, hongguo_title, public_season, published_series
+from refresh_catalogs import (HONGGUO, Publication, episode_sources, hongguo_title, public_season, published_series,
+                              refresh_title_from_feed)
 
 
 class PublisherFeedTests(unittest.TestCase):
@@ -108,6 +111,43 @@ class PublisherFeedTests(unittest.TestCase):
             self.import_episode(duration=10000)
         with self.assertRaises(ValueError):
             self.import_episode(digest='b' * 64)
+
+    def test_import_one_title_preserves_other_titles_and_rejects_duplicate_media(self):
+        first_url = 'https://media.example.org/first.mp4'
+        first_hash = 'b' * 64
+        first = dict(self.record, episodeId='21', episodeNumber=1,
+                     files=[{'url': first_url, 'sha256': first_hash}])
+        target = {'id': '11', 'title': 'Original', 'tags': ['Story'], 'season_number': 3, 'series_group': '9',
+                  'episode_count': 2, 'published_ids': ['21', '22'], 'episodes': []}
+        other_episode = {'id': '31', 'sha256': 'c' * 64}
+        other = {'id': '12', 'title': 'Other', 'published_ids': ['31'], 'episodes': [other_episode]}
+        with TemporaryDirectory() as work:
+            root = Path(work) / 'catalogs'
+            root.mkdir()
+            live, comic = root / 'hongguo.json', root / 'comic.json'
+            for path, titles in [(live, [target]), (comic, [other])]:
+                path.write_text(json.dumps({'version': 1, 'dramas': titles}), encoding='utf8')
+            original_live, original_comic = live.read_bytes(), comic.read_bytes()
+            with (patch('refresh_catalogs.ROOT', root),
+                  patch('refresh_catalogs.published_series', return_value=self.series),
+                  patch('refresh_catalogs.media_snapshot', side_effect=nullcontext),
+                  patch('refresh_catalogs.decode_end'),
+                  patch('refresh_catalogs.video_track', return_value=(171000, 1920, 1080, 'avc1')),
+                  patch('refresh_catalogs.fingerprint', side_effect=lambda url: {
+                      'sha256': first_hash if url == first_url else self.digest, 'bytes': 1000,
+                  })):
+                with self.assertRaisesRegex(ValueError, '1 missing'):
+                    refresh_title_from_feed('11', self.feed(first))
+                duplicate = dict(first, files=self.record['files'])
+                with self.assertRaisesRegex(ValueError, 'share media'):
+                    refresh_title_from_feed('11', self.feed(duplicate, self.record))
+                self.assertEqual(live.read_bytes(), original_live)
+                refresh_title_from_feed('11', self.feed(first, self.record))
+            imported, = json.loads(live.read_bytes())['dramas']
+            episodes = imported.pop('episodes')
+            self.assertEqual(imported, {key: value for key, value in target.items() if key != 'episodes'})
+            self.assertEqual([episode['sha256'] for episode in episodes], [first_hash, self.digest])
+            self.assertEqual(comic.read_bytes(), original_comic)
 
     def test_episode_page_duration_is_checked_even_without_a_media_link(self):
         episode, = self.import_episode()['episodes']

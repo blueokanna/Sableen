@@ -1,11 +1,13 @@
 import 'dart:io';
 
+import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:sableen/design.dart';
+import 'package:sableen/download_queue.dart';
 import 'package:sableen/episode_media.dart';
 import 'package:sableen/home.dart';
 import 'package:sableen/library.dart';
@@ -72,6 +74,272 @@ void main() {
     await initializePlayback();
   });
   tearDownAll(binding.platformDispatcher.clearSemanticsEnabledTestValue);
+  if (const bool.fromEnvironment('SABLEEN_VERIFY_PUBLISHER_STREAM')) {
+    for (final catalogId in ['7706512650816982040', '7701935931787316286']) {
+      testWidgets(
+        'Guest plays past ten seconds and continues into episode two on FlickReels $catalogId',
+        (tester) async {
+          final disk = _TestPreferences();
+          addTearDown(() => disk.clear(allowList: disk.keys));
+          final library = Library(disk);
+          await library.restore();
+          final original = library.byId[catalogId]!;
+          final drama = library.guestEdition(original);
+          await tester.pumpWidget(
+            MaterialApp(
+              locale: hans,
+              supportedLocales: const [hans, hant],
+              localizationsDelegates: GlobalMaterialLocalizations.delegates,
+              home: Home(library: library, preferences: Preferences(disk)),
+            ),
+          );
+          await tester.pumpAndSettle();
+          await tester.enterText(
+            find.byType(EditableText).first,
+            original.title,
+          );
+          await tester.pumpAndSettle();
+          if (drama.id != original.id) {
+            expect(drama.episodeCount, 103);
+            expect(original.episodeCount, 102);
+            expect(
+              drama.publishedIds!.toSet().intersection(
+                original.publishedIds!.toSet(),
+              ),
+              isEmpty,
+            );
+          }
+          await tester.tap(find.text(drama.title).last);
+          await tester.pump(const Duration(milliseconds: 500));
+          final player = tester
+              .widget<Video>(find.byType(Video))
+              .controller
+              .player;
+          Future<void> verifyPlayback(int episode, int minimumMs) async {
+            final deadline = Stopwatch()..start();
+            while (deadline.elapsed < const Duration(seconds: 75)) {
+              if ((player.state.duration.inMilliseconds -
+                              drama.episodes[episode - 1].durationMs!)
+                          .abs() <=
+                      1000 &&
+                  player.state.position.inMilliseconds >= minimumMs &&
+                  (player.state.width ?? 0) > 0 &&
+                  await (player.platform as NativePlayer).getProperty(
+                        'vo-configured',
+                      ) ==
+                      'yes') {
+                return;
+              }
+              await tester.pump(const Duration(milliseconds: 400));
+            }
+            fail(
+              'Episode $episode at ${player.state.position} of ${player.state.duration}',
+            );
+          }
+
+          await verifyPlayback(1, 12000);
+          await player.seek(player.state.duration - const Duration(seconds: 4));
+          await verifyPlayback(1, drama.episodes.first.durationMs! - 4000);
+          await verifyPlayback(2, 6000);
+          expect(
+            library.latest(drama.id, drama.publishedIds![1])?.durationMs,
+            closeTo(drama.episodes[1].durationMs!, 1000),
+          );
+          await tester.pumpWidget(const SizedBox.shrink());
+          await tester.pump();
+          await library.pendingWrites;
+          final directory = await Directory.systemTemp.createTemp(
+            'sableen-publisher-download-',
+          );
+          addTearDown(() => directory.delete(recursive: true));
+          final queue = DownloadQueue(directory: () async => directory);
+          final second = drama.episodes[1];
+          queue.add(drama.title, second);
+          final job = queue.jobs[second.sha256]!;
+          final downloading = Stopwatch()..start();
+          while (job.busy &&
+              downloading.elapsed < const Duration(seconds: 75)) {
+            await tester.pump(const Duration(milliseconds: 100));
+          }
+          expect(job.state, DownloadState.saved, reason: job.error);
+          final restored = DownloadQueue(
+            directory: () async => directory,
+            route: (_) => throw StateError('Offline'),
+          );
+          await restored.restore([drama]);
+          final path = await restored.localPath(second);
+          expect(path, endsWith('.ts'));
+          expect(await File(path!).length(), second.bytes);
+        },
+        timeout: const Timeout(Duration(minutes: 4)),
+      );
+    }
+  }
+  const hash = String.fromEnvironment('SABLEEN_PUBLIC_PROBE_SHA256');
+  if (hash.isNotEmpty) {
+    testWidgets(
+      'Public preview decodes, seeks and reaches EOF in the native player',
+      (tester) async {
+        final disk = _TestPreferences();
+        addTearDown(() => disk.clear(allowList: disk.keys));
+        final library = Library(disk);
+        await library.restore();
+        final drama = library.dramas.singleWhere(
+          (d) => d.episodes.any((e) => e.sha256 == hash),
+        );
+        final record = drama.episodes.singleWhere((e) => e.sha256 == hash);
+        expect(record.isPreview, isTrue);
+        final available = await offlinePath(record);
+        await tester.pumpWidget(
+          MaterialApp(
+            locale: hans,
+            supportedLocales: const [hans, hant],
+            localizationsDelegates: GlobalMaterialLocalizations.delegates,
+            home: Home(library: library, preferences: Preferences(disk)),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final title = find.text(drama.title);
+        await tester.scrollUntilVisible(
+          title,
+          240,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.tap(title);
+        await tester.pumpAndSettle();
+        if (find.byType(Theater).evaluate().isNotEmpty) {
+          await tester.tap(find.byTooltip('选集'));
+          await tester.pumpAndSettle();
+        }
+        final preview = find.text('播放片段');
+        expect(preview, findsOneWidget);
+        await tester.tap(preview);
+        final opening = Stopwatch()..start();
+        while (find.byType(Video).evaluate().isEmpty &&
+            opening.elapsed < const Duration(seconds: 10)) {
+          await tester.pump(const Duration(milliseconds: 50));
+        }
+        final viewport = tester.getSize(find.byType(Video));
+        expect(viewport.width / viewport.height, closeTo(9 / 16, .001));
+        var player = tester.widget<Video>(find.byType(Video)).controller.player;
+        Future<void> verifyOutput() async {
+          if (!Platform.isAndroid) return;
+          final native = player.platform as NativePlayer;
+          final elapsed = Stopwatch()..start();
+          while (!player.state.completed &&
+              elapsed.elapsed < const Duration(seconds: 8)) {
+            if (await native.getProperty('vo-configured') == 'yes') return;
+            await tester.pump(const Duration(milliseconds: 80));
+          }
+          fail('Android video output was never configured during playback');
+        }
+
+        Future<void> until(String label, bool Function() condition) async {
+          final elapsed = Stopwatch()..start();
+          while (!condition()) {
+            if (elapsed.elapsed > const Duration(seconds: 45)) {
+              fail(
+                '$label at ${player.state.position} of ${player.state.duration}, width ${player.state.width}',
+              );
+            }
+            await tester.pump(const Duration(milliseconds: 80));
+          }
+        }
+
+        await until(
+          'First decoded frame',
+          () =>
+              (player.state.width ?? 0) > 0 &&
+              player.state.position.inMilliseconds >= 1500,
+        );
+        expect(
+          player.state.duration.inMilliseconds,
+          closeTo(record.durationMs!, 250),
+        );
+        expect(
+          player.state.playlist.medias.single.uri,
+          Media(available ?? record.url).uri,
+        );
+        await verifyOutput();
+        await tester.sendKeyEvent(LogicalKeyboardKey.space);
+        await until(
+          'Seek control visible',
+          () =>
+              !player.state.playing &&
+              find.byType(Slider).evaluate().isNotEmpty,
+        );
+        final target = player.state.duration.inMilliseconds ~/ 2;
+        tester.widget<Slider>(find.byType(Slider)).onChangeEnd!(
+          target.toDouble(),
+        );
+        await until(
+          'Paused seek',
+          () => (player.state.position.inMilliseconds - target).abs() < 550,
+        );
+        await until(
+          'Saved seek',
+          () => library.latest(drama.id, record.id)?.positionMs == target,
+        );
+        await library.pendingWrites;
+        final paused = Library(disk);
+        await paused.restore();
+        expect(paused.latest(drama.id, record.id)?.positionMs, target);
+        Navigator.of(tester.element(find.byType(Theater))).pop();
+        await tester.pumpAndSettle();
+        await tester.tap(find.byIcon(Icons.history_outlined));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(drama.title));
+        await until(
+          'History reopened the player',
+          () => find.byType(Video).evaluate().isNotEmpty,
+        );
+        player = tester.widget<Video>(find.byType(Video)).controller.player;
+        await until(
+          'Resumed video dimensions',
+          () =>
+              (player.state.width ?? 0) > 0 &&
+              player.state.position.inMilliseconds > 0,
+        );
+        final resumed = Stopwatch()..start();
+        await until(
+          'Restored seek',
+          () => player.state.position.inMilliseconds >= target - 550,
+        );
+        expect(
+          player.state.position.inMilliseconds - resumed.elapsedMilliseconds,
+          closeTo(target, 1100),
+        );
+        await verifyOutput();
+        await until(
+          'Post-seek playback',
+          () => player.state.position.inMilliseconds >= target + 500,
+        );
+        await until('End of preview', () => player.state.completed);
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+        await library.pendingWrites;
+        final restored = Library(disk);
+        await restored.restore();
+        expect(restored.latest(drama.id, record.id)?.completed, isTrue);
+        expect(restored.latestPlayable(restored.byId[drama.id]!), isNull);
+        final folder = await Directory.systemTemp.createTemp(
+          'sableen-public-download-',
+        );
+        final queue = DownloadQueue(directory: () async => folder);
+        addTearDown(() => folder.delete(recursive: true));
+        queue.add(drama.title, record);
+        final job = queue.jobs[hash]!;
+        await until(
+          'Download completion',
+          () => !job.busy && job.state != DownloadState.queued,
+        );
+        expect(job.state, DownloadState.saved, reason: job.error);
+        final copy = await queue.localPath(record);
+        expect(copy, isNotNull);
+        expect(await File(copy!).length(), record.bytes);
+      },
+    );
+  }
   testWidgets(
     'A title without full episodes shows the published list without opening a video',
     (tester) async {
@@ -80,7 +348,7 @@ void main() {
       final library = Library(disk);
       await library.restore();
       final unavailable = library.dramas
-          .where((d) => d.episodes.isEmpty)
+          .where((d) => library.guestEdition(d).fullEpisodes.isEmpty)
           .firstOrNull;
       await tester.pumpWidget(
         MaterialApp(
@@ -106,8 +374,14 @@ void main() {
         find.text('全 ${unavailable.episodeCount} 集 · 正片 0 集'),
         findsOneWidget,
       );
+      expect(find.text('官网观看'), findsWidgets);
+      final missing = unavailable.publishedIds!.indexWhere(
+        (id) =>
+            unavailable.episodes.every((e) => e.id != id) &&
+            library.guestPages.episode(unavailable.id, id) == null,
+      );
       final tile = tester.widget<ListTile>(
-        find.widgetWithText(ListTile, '第1集'),
+        find.widgetWithText(ListTile, '第${missing + 1}集'),
       );
       expect(tile.enabled, isFalse);
       expect(tile.selected, isFalse);
@@ -208,7 +482,8 @@ void main() {
 
     for (final category in Publisher.values) {
       final candidates = library.dramas.where(
-        (d) => library.publishers[d.id] == category && d.episodes.isNotEmpty,
+        (d) =>
+            library.publishers[d.id] == category && d.fullEpisodes.isNotEmpty,
       );
       expect(
         candidates,

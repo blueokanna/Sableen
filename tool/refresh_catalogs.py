@@ -13,11 +13,12 @@ import time
 from urllib.parse import parse_qs, urlsplit
 from html.parser import HTMLParser
 from pathlib import Path
-from publisher_feed import RANKS, ROOT, catalog_inventory, check_inventory, load_feed
+from publisher_feed import RANKS, ROOT, catalog_inventory, check_inventory, find_catalog_title, load_feed
 from source_http import fetch_https, public_url
 
 
 HONGGUO = 'https://hongguoduanju.com'
+GUEST_PAGES = ROOT.parent / 'publishers' / 'hongguo-guests.json'
 PLAYER_KEY = r'(?:[0-9]+|v1_[A-Za-z0-9_-]{8,128})'
 DETAIL_PAGE = re.compile(rf'{re.escape(HONGGUO)}/detail\?series_id=([0-9]+)')
 PLAYER_PAGE = re.compile(rf'{re.escape(HONGGUO)}/player/([0-9]+)(?:/({PLAYER_KEY}))?')
@@ -413,6 +414,30 @@ def public_season(detail):
             'season_identity': season_identity(doc, detail, series)}
 
 
+def guest_page_links(series, season):
+    ids = series['episodeIds']
+    series_id = series['seriesId']
+    if (not season or season['numberOfEpisodes'] < len(ids)
+            or any(ids[number - 1] != item for number, item in season['numeric_ids'].items()
+                   if number <= len(ids))):
+        raise ValueError(f'Public guest pages disagree with the catalog for {series_id}')
+    return {ids[entry['episodeNumber'] - 1]: entry['url'] for entry in season['episode']
+            if entry['episodeNumber'] <= len(ids)}
+
+
+def refresh_guest_pages():
+    inventory = catalog_inventory()
+    details = [f'{HONGGUO}/detail?series_id={series["seriesId"]}' for series in inventory]
+    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+        pages = {series['seriesId']: guest_page_links(series, season)
+                 for series, season in zip(inventory, pool.map(public_season, details))}
+    with tempfile.TemporaryDirectory(dir=GUEST_PAGES.parent) as directory:
+        staged = Path(directory) / GUEST_PAGES.name
+        staged.write_text(json.dumps({'version': 1, 'series': pages}, indent=2) + '\n', encoding='utf-8')
+        os.replace(staged, GUEST_PAGES)
+    print(f'{sum(map(len, pages.values()))} public guest player links across {len(pages)} titles')
+
+
 def published_rank(url):
     page = canonical_public_page(url)
     if not RANK_PAGE.fullmatch(page or ''):
@@ -518,7 +543,7 @@ def episode_sources(resolved, item_id, number, delivery, *, public_id=None):
     return total, urls
 
 
-def hongguo_title(item, feed=None, *, series=None):
+def hongguo_title(item, feed=None, *, series=None, renditions_dir=None):
     detail = canonical_public_page(item.get('url'))
     match = DETAIL_PAGE.fullmatch(detail or '')
     if match is None:
@@ -569,7 +594,7 @@ def hongguo_title(item, feed=None, *, series=None):
                 print(f'Unavailable published media for {location}: {error}', flush=True)
         if not verified:
             raise ValueError(f'No usable published media for {location}')
-        primary, choices, converted = playable_encodings(verified, total, ROOT.parent / 'renditions')
+        primary, choices, converted = playable_encodings(verified, total, renditions_dir or ROOT.parent / 'renditions')
         media, actual, _, _, evidence, _ = primary
         if delivery:
             selected_sizes = {(primary[2], primary[3]), *((f['width'], f['height']) for f in choices)}
@@ -588,7 +613,7 @@ def hongguo_title(item, feed=None, *, series=None):
             episodes[-1]['_renditions'] = converted
         if resolved:
             tags.extend(resolved[2].get('genre') or [])
-    if episodes:
+    if series['published_ids']:
         return {'id': series_id, 'title': series['name'], 'tags': list(dict.fromkeys(tags)) or ['短剧'],
                 'cover': item.get('image'), 'episode_count': series.get('numberOfEpisodes'),
                 'published_ids': series['published_ids'], 'episodes': episodes,
@@ -629,16 +654,19 @@ def cover_image(url):
 
 
 def poster(publisher, drama, primary):
-    first = drama['episodes'][0]
-    if not re.fullmatch(r'[0-9]+', first['id']):
+    first_id = drama['published_ids'][0]
+    if not re.fullmatch(r'[0-9]+', first_id):
         raise ValueError('Invalid poster ID')
     folder = ROOT.parent / 'posters'
     folder.mkdir(parents=True, exist_ok=True)
-    target = folder / f"{publisher}-{first['id']}.webp"
+    target = folder / f'{publisher}-{first_id}.webp'
     try:
         encoded = primary.result()
     except (ValueError, subprocess.SubprocessError):
         # A missing cover can use a frame from this exact verified episode.
+        if not drama['episodes']:
+            raise
+        first = drama['episodes'][0]
         with media_snapshot(first['url']) as path:
             if fingerprint(path)['sha256'] != first['sha256']:
                 raise ValueError(f'Media changed while generating {target.name}')
@@ -663,17 +691,88 @@ def refresh_season_metadata():
         save(category, titles)
 
 
+def delivered_season(detail, feed):
+    season = published_series(detail, feed)
+    if season is None:
+        raise ValueError(f'No verifiable season metadata at {detail}')
+    deliveries = feed[DETAIL_PAGE.fullmatch(detail)[1]]
+    ids = season['published_ids']
+    if len(deliveries) != len(ids) or any(item not in deliveries or deliveries[item].number != number
+                                         for number, item in enumerate(ids, start=1)):
+        raise ValueError(f'{detail}: publisher feed disagrees with the {len(ids)} published episodes')
+    return season
+
+
+def refresh_title_from_feed(series_id, feed):
+    catalogs = {category: json.loads((ROOT / f'{category}.json').read_bytes())['dramas'] for category in RANKS}
+    category, current = find_catalog_title(catalogs, series_id)
+    selected_feed = {series_id: feed[series_id]} if series_id in feed else {}
+    check_inventory(selected_feed, catalog_inventory({category: [current]}))
+    page = f'{HONGGUO}/detail?series_id={series_id}'
+    season = delivered_season(page, selected_feed)
+
+    folder = ROOT.parent / 'renditions'
+    folder.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=folder) as staging:
+        stage = Path(staging)
+        updated = hongguo_title({'url': page, 'image': current.get('cover')}, selected_feed,
+                                series=season, renditions_dir=stage)
+        if updated is None or [e['id'] for e in updated['episodes']] != season['published_ids']:
+            raise ValueError(f'Incomplete full season for {series_id}')
+        owners = {}
+        converted = {}
+        for episode in updated['episodes']:
+            if not has_full_file(episode):
+                raise ValueError(f'Incomplete media for {episode["id"]}')
+            for file in [episode, *episode.get('encodings', [])]:
+                digest = file['sha256']
+                if owners.setdefault(digest, episode['id']) != episode['id']:
+                    raise ValueError(f'Multiple episodes share media in {series_id}')
+            converted.update(episode.pop('_renditions', {}))
+
+        current.update({key: updated[key] for key in ('published_ids', 'episode_count', 'episodes')})
+        referenced = {file['sha256'] for titles in catalogs.values() for drama in titles
+                      for episode in drama['episodes'] for file in [episode, *episode.get('encodings', [])]}
+        index = folder / 'index.json'
+        previous = json.loads(index.read_bytes()) if index.exists() else {}
+        merged = {**previous, **converted}
+        retained = {digest: record for digest, record in merged.items() if digest in referenced}
+        for digest in {record['sha256'] for record in converted.values()}:
+            name = f'{digest}.mp4'
+            os.replace(stage / name, folder / name)
+        if merged != previous:
+            write_renditions(folder, merged)
+        save(category, catalogs[category])
+        if merged != retained:
+            write_renditions(folder, retained)
+        for digest in {r['sha256'] for r in previous.values()} - {r['sha256'] for r in retained.values()}:
+            if re.fullmatch('[a-f0-9]{64}', digest):
+                (folder / f'{digest}.mp4').unlink(missing_ok=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description='Refresh the bundled Hongguo catalogs')
-    parser.add_argument('--season-metadata', action='store_true', help='Update public series and season metadata only')
-    if parser.parse_args().season_metadata:
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--season-metadata', action='store_true', help='Update public series and season metadata only')
+    mode.add_argument('--guest-pages', action='store_true', help='Update official guest player links for the bundled titles')
+    mode.add_argument('--series', metavar='SERIES_ID', help='Import a full season from the authorized publisher feed')
+    args = parser.parse_args()
+    if args.season_metadata:
         refresh_season_metadata()
+        return
+    if args.guest_pages:
+        refresh_guest_pages()
         return
     covers = set()
     renditions = {}
     prepared = {}
     feed_url = os.environ.get('SABLEEN_PUBLISHER_FEED')
+    if args.series is not None and not feed_url:
+        parser.error('--series requires SABLEEN_PUBLISHER_FEED')
     feed = load_feed(feed_url)
+    if args.series is not None:
+        refresh_title_from_feed(args.series, feed)
+        return
     existing = {}
     if feed_url:
         for category in RANKS:
@@ -684,15 +783,7 @@ def main():
         published = {}
         if feed_url:
             pages = sorted(f'{HONGGUO}/detail?series_id={d["id"]}' for dramas in existing.values() for d in dramas)
-            for detail, season in zip(pages, pool.map(lambda page: published_series(page, feed), pages)):
-                if season is None:
-                    raise ValueError(f'No verifiable season metadata at {detail}')
-                deliveries = feed[DETAIL_PAGE.fullmatch(detail)[1]]
-                ids = season['published_ids']
-                if len(deliveries) != len(ids) or any(item not in deliveries or deliveries[item].number != number
-                                                     for number, item in enumerate(ids, start=1)):
-                    raise ValueError(f'{detail}: publisher feed disagrees with the {len(ids)} published episodes')
-                published[detail] = season
+            published = dict(zip(pages, pool.map(lambda page: delivered_season(page, feed), pages)))
         for category, slug in RANKS.items():
             if feed_url:
                 items = [{'url': f'{HONGGUO}/detail?series_id={d["id"]}', 'image': d.get('cover')}
@@ -716,7 +807,7 @@ def main():
                 raise ValueError(f'Incomplete refresh for {category}')
             apply_season_order(titles, {drama['id']: drama.pop('_season_identity') for drama in titles})
             prepared[category] = titles
-            covers.update(f"{category}-{d['episodes'][0]['id']}.webp" for d in titles)
+            covers.update(f"{category}-{d['published_ids'][0]}.webp" for d in titles)
     folder = ROOT.parent / 'renditions'
     # Keep both generations playable while the two catalogs are being replaced.
     folder.mkdir(parents=True, exist_ok=True)

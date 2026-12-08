@@ -25,6 +25,7 @@ dependencies:
   crypto: ^3.0.8
   web: ^1.1.2
   native_proxy_resolver: ^0.1.3
+  url_launcher: ^6.3.3
 
 dev_dependencies:
   flutter_test:
@@ -37,6 +38,7 @@ flutter:
   assets:
     - assets/brand/sableen.png
     - assets/catalogs/
+    - assets/publishers/
     - assets/posters/
     - assets/renditions/
   fonts:

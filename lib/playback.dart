@@ -11,6 +11,7 @@ import 'design.dart';
 import 'episode_media.dart';
 import 'episode_picker.dart';
 import 'favorite_button.dart';
+import 'hongguo_guest.dart';
 import 'library.dart';
 import 'offline.dart';
 import 'player_sheet.dart';
@@ -36,11 +37,6 @@ Future<void> initializePlayback() async {
             .invokeMethod<bool>('supportsAcceleratedTexture') ??
         false;
   }
-}
-
-String clock(int ms) {
-  final seconds = ms ~/ 1000;
-  return '${seconds ~/ 60}:${(seconds % 60).toString().padLeft(2, '0')}';
 }
 
 class Theater extends StatefulWidget {
@@ -72,6 +68,7 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
   late int index;
   int watched = 0, previous = 0, lastWrite = 0;
   bool opening = true, failed = false, closed = false, completed = false;
+  bool mediaOpened = false;
   bool background = false, seeking = false;
   bool choosingNext = false;
   bool showControls = true, smallWindow = false, supportsPip = false;
@@ -81,7 +78,7 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
   late final VoidCallback removePipListener;
   double? dragging;
   double requested = 0;
-  int? pendingWebStart;
+  int? pendingStart;
   double swipeDistance = 0;
   String? localSource;
   late Episode episode;
@@ -133,7 +130,7 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
         }),
       player.stream.position.listen(_position),
       player.stream.duration.listen((_) {
-        _resumeWeb();
+        _resumeWhenReady();
         _update();
       }),
       player.stream.width.listen((_) => _update()),
@@ -166,7 +163,19 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
         _update();
       }),
       player.stream.completed.listen((done) {
-        if (!done || closed || opening || completed) return;
+        if (!done || closed || opening || completed || !mediaOpened) return;
+        final duration = player.state.duration.inMilliseconds;
+        final position = math.max(
+          previous,
+          player.state.position.inMilliseconds,
+        );
+        if (episode.isFullLength &&
+            (!_matchesDuration(duration) || position + 1500 < duration)) {
+          failed = true;
+          _cadence();
+          _update();
+          return;
+        }
         completed = true;
         _save();
         _cadence();
@@ -249,6 +258,7 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
     if (closed) return;
     if (!opening && !completed) _save();
     opening = true;
+    mediaOpened = false;
     failed = false;
     completed = false;
     dragging = null;
@@ -259,44 +269,55 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
     index = next;
     episode = file ?? drama.episodes[index];
     final stored = widget.library.latest(drama.id, episode.id);
-    final prior = stored != null && !episode.replacesShorterCut(stored)
+    final prior =
+        stored != null &&
+            !episode.replacesShorterCut(stored) &&
+            !episode.hasLongerHistory(stored)
         ? stored
         : null;
     previous =
         resumeMs ?? (prior == null || prior.completed ? 0 : prior.positionMs);
-    pendingWebStart = kIsWeb && previous > 0 ? previous : null;
+    // Seeking a new Android emulator surface before its first frame can tear down the decoder.
+    final deferSeek = kIsWeb || _androidEmulator;
+    pendingStart = deferSeek && previous > 0 ? previous : null;
     watched = prior?.watchedMs ?? 0;
     timeline.value = previous;
     _cadence();
     _update();
     try {
+      final old = localSource;
+      localSource = null;
+      try {
+        if (player.state.playlist.medias.isNotEmpty) await player.stop();
+      } finally {
+        releaseOfflinePath(old);
+      }
+      if (closed) return;
       final local = await offlinePath(episode);
       if (closed) {
         releaseOfflinePath(local);
         return;
       }
-      final old = localSource;
       localSource = local;
-      try {
-        await player.open(
-          Media(
-            local ?? playbackUrl(episode),
-            start: !kIsWeb && previous > 0
-                ? Duration(milliseconds: previous)
-                : null,
-          ),
-          play: play && !background,
-        );
-      } finally {
-        releaseOfflinePath(old);
-      }
+      final source = local ?? await playbackUrl(episode);
+      if (closed) return;
+      await player.open(
+        Media(
+          source,
+          start: !deferSeek && previous > 0
+              ? Duration(milliseconds: previous)
+              : null,
+        ),
+        play: play && !background,
+      );
+      mediaOpened = true;
       if (!closed && background) await player.pause();
     } catch (_) {
       failed = true;
     }
     if (closed) return;
     opening = false;
-    _resumeWeb();
+    _resumeWhenReady();
     _scheduleControls(player.state.playing);
     lastWrite = 0;
     lastTick = 0;
@@ -308,7 +329,14 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
   }
 
   Future<void> _advance({bool manual = false}) async {
-    if (opening || choosingNext || seeking || closed || background) return;
+    if (opening ||
+        choosingNext ||
+        seeking ||
+        closed ||
+        background ||
+        !manual && !episode.isFullLength) {
+      return;
+    }
     final next = drama.nextEpisodeIndex(index);
     if (next != null) {
       await _open(next);
@@ -406,8 +434,9 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
     try {
       await player.seek(Duration(milliseconds: target));
       if (!closed && index == currentIndex) {
+        if (target < player.state.duration.inMilliseconds) completed = false;
         previous = target;
-        _save();
+        _save(userSeek: true);
       }
     } catch (_) {
       if (!closed && index == currentIndex) {
@@ -425,19 +454,36 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
     }
   }
 
-  bool _resumeWeb() {
-    final resume = pendingWebStart;
+  bool _resumeWhenReady() {
+    final resume = pendingStart;
     if (resume == null || closed || opening || seeking) return false;
     final duration = player.state.duration.inMilliseconds;
-    if (duration <= 0) return true;
-    pendingWebStart = null;
+    if (!_matchesDuration(duration)) return true;
+    if (_androidEmulator &&
+        player.state.playing &&
+        player.state.position <= Duration.zero) {
+      return true;
+    }
+    pendingStart = null;
     unawaited(_seek(resume < duration ? resume : 0));
     return true;
   }
 
+  bool _matchesDuration(int duration) =>
+      duration > 0 &&
+      (!episode.isFullLength || (duration - episode.durationMs!).abs() <= 1000);
+
   void _position(Duration position) {
-    if (closed || opening || seeking || background) return;
+    if (closed || opening || seeking || background || !mediaOpened) return;
     final ms = position.inMilliseconds, now = elapsed.elapsedMilliseconds;
+    final duration = player.state.duration.inMilliseconds;
+    if (episode.isFullLength && duration > 0 && !_matchesDuration(duration)) {
+      failed = true;
+      if (player.state.playing) unawaited(player.pause());
+      _cadence();
+      _update();
+      return;
+    }
     if (failed) {
       if (!player.state.playing || player.state.buffering || ms <= previous) {
         return;
@@ -446,7 +492,7 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
       _resetEvidence();
       _update();
     }
-    if (_resumeWeb()) return;
+    if (_resumeWhenReady()) return;
     final delta = ms - previous;
     final advancing = player.state.playing && !player.state.buffering;
     if (hasBaseline &&
@@ -470,9 +516,16 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
     }
   }
 
-  void _save() {
+  void _save({bool userSeek = false}) {
     final duration = player.state.duration.inMilliseconds;
-    if (opening || duration <= 0 || watched <= 0) return;
+    if (opening ||
+        !mediaOpened ||
+        !_matchesDuration(duration) ||
+        (watched <= 0 && !userSeek)) {
+      return;
+    }
+    final prior = widget.library.latest(drama.id, episode.id);
+    if (prior != null && episode.hasLongerHistory(prior)) return;
     widget.library.record(
       Progress(
         drama: drama.id,
@@ -615,7 +668,8 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
                     child: Slider(
                       value: value,
                       max: math.max(1, duration).toDouble(),
-                      semanticFormatterCallback: (v) => clock(v.round()),
+                      semanticFormatterCallback: (v) =>
+                          playbackClock(v.round()),
                       onChanged: opening || seeking || failed || duration <= 0
                           ? null
                           : (v) {
@@ -629,7 +683,9 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
                       },
                     ),
                   ),
-                  Text('${clock(value.round())} / ${clock(duration)}'),
+                  Text(
+                    '${playbackClock(value.round())} / ${playbackClock(duration)}',
+                  ),
                 ],
               );
             },
@@ -642,6 +698,11 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
         !smallWindow &&
         MediaQuery.orientationOf(context) == Orientation.portrait;
     final seasons = widget.library.seasonsFor(drama);
+    final naturalFrame =
+        smallWindow ||
+        landscape ||
+        (playbackOnPhone(context) &&
+            MediaQuery.orientationOf(context) == Orientation.landscape);
     final theater = RotatedBox(
       quarterTurns: rotate ? 1 : 0,
       child: Scaffold(
@@ -659,7 +720,17 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
             child: Stack(
               fit: StackFit.expand,
               children: [
-                surface,
+                Center(
+                  child: AspectRatio(
+                    aspectRatio:
+                        naturalFrame &&
+                            (player.state.height ?? 0) > 0 &&
+                            (player.state.width ?? 0) > 0
+                        ? player.state.width! / player.state.height!
+                        : 9 / 16,
+                    child: surface,
+                  ),
+                ),
                 if (widget.poster case final poster?
                     when drama.id == widget.drama.id &&
                         !MediaQuery.disableAnimationsOf(context))
@@ -706,12 +777,28 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
                     ),
                   if (failed)
                     Center(
-                      child: FilledButton.tonalIcon(
-                        onPressed: opening
-                            ? null
-                            : () => _open(index, file: episode),
-                        icon: const Icon(Icons.refresh_rounded),
-                        label: Text(context.zh('播放失败，重试', '播放失敗，重試')),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          FilledButton.tonalIcon(
+                            onPressed: opening
+                                ? null
+                                : () => _open(index, file: episode),
+                            icon: const Icon(Icons.refresh_rounded),
+                            label: Text(context.zh('播放失败，重试', '播放失敗，重試')),
+                          ),
+                          if (widget.library.guestPages.episode(
+                                drama.id,
+                                episode.id,
+                              )
+                              case final page?)
+                            FilledButton.tonalIcon(
+                              onPressed: () =>
+                                  openHongguoGuestPage(context, page),
+                              icon: const Icon(Icons.open_in_new_rounded),
+                              label: Text(context.zh('官网观看', '官網觀看')),
+                            ),
+                        ],
                       ),
                     ),
                   AnimatedSwitcher(
@@ -754,27 +841,20 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
                                                 ),
                                         ),
                                       downloadButton(
-                                        widget.library.dramas,
+                                        widget.library.downloadCatalog,
                                         drama: drama,
                                         episode: episode,
                                         rotated: rotate,
                                       ),
-                                      if (androidVideo ||
-                                          (!kIsWeb &&
-                                              defaultTargetPlatform ==
-                                                  TargetPlatform.iOS) ||
-                                          landscape ||
-                                          MediaQuery.orientationOf(context) ==
-                                              Orientation.portrait)
-                                        IconButton.filledTonal(
-                                          tooltip: landscape
-                                              ? context.zh('跟随设备方向', '跟隨裝置方向')
-                                              : context.zh('横屏播放', '橫向播放'),
-                                          onPressed: _toggleLandscape,
-                                          icon: const Icon(
-                                            Icons.screen_rotation_outlined,
-                                          ),
+                                      IconButton.filledTonal(
+                                        tooltip: landscape
+                                            ? context.zh('跟随设备方向', '跟隨裝置方向')
+                                            : context.zh('横屏播放', '橫向播放'),
+                                        onPressed: _toggleLandscape,
+                                        icon: const Icon(
+                                          Icons.screen_rotation_outlined,
                                         ),
+                                      ),
                                       if (supportsPip)
                                         IconButton.filledTonal(
                                           tooltip: context.zh('小窗播放', '小窗播放'),
@@ -938,6 +1018,9 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
         drama: series,
         current: index,
         seasons: widget.library.seasonsFor(series),
+        editionsFor: widget.library.editionsFor,
+        history: widget.library.history,
+        guestPages: widget.library.guestPages,
         selectSeasonFirst: selectSeasonFirst,
       ),
     );
@@ -945,9 +1028,11 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
         !opening &&
         !choosingNext &&
         drama == series &&
-        picked != null &&
-        (picked.season.id != drama.id || picked.index != index)) {
-      await _open(picked.index, series: picked.season);
+        picked != null) {
+      final next = picked.index;
+      if (picked.season.id != drama.id || next != index) {
+        await _open(next, series: picked.season);
+      }
     }
   }
 

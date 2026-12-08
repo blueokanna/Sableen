@@ -61,7 +61,8 @@ class DramaShelf extends StatelessWidget {
           ),
           itemCount: titles.length,
           itemBuilder: (context, index) {
-            final drama = titles[index];
+            final listed = titles[index];
+            final drama = history ? listed : library.guestEdition(listed);
             final origin = library.publishers[drama.id]!;
             final progress = history ? library.latest(drama.id) : null;
             final start = drama.startingIndex(
@@ -70,10 +71,19 @@ class DramaShelf extends StatelessWidget {
             );
             final ep = start == null ? null : drama.episodes[start];
             final total = drama.episodeCount;
-            final coverage = total == null
-                ? '正片 ${drama.episodes.length} 集'
-                : '正片 ${drama.episodes.length} / $total 集';
-            final category = origin == Publisher.comic
+            final count = drama.fullEpisodes.length;
+            final preview = count == 0
+                ? drama.episodes.where((e) => e.isPreview).firstOrNull
+                : null;
+            final coverage =
+                count == 0 && library.guestPages.hasEpisodes(drama.id)
+                ? context.zh('官网观看', '官網觀看')
+                : total == null
+                ? '正片 $count 集'
+                : '正片 $count / $total 集';
+            final category = library.catalogId(drama.id) != drama.id
+                ? 'FlickReels'
+                : origin == Publisher.comic
                 ? context.zh('红果漫剧', '紅果漫劇')
                 : context.zh('红果短剧', '紅果短劇');
             final colors = Theme.of(context).colorScheme;
@@ -101,20 +111,9 @@ class DramaShelf extends StatelessWidget {
                 ),
               ),
             );
-            final poster = Stack(
-              fit: StackFit.expand,
-              children: [
-                if (MediaQuery.disableAnimationsOf(context))
-                  cover
-                else
-                  Hero(tag: drama.id, child: cover),
-                PositionedDirectional(
-                  top: 2,
-                  end: 2,
-                  child: FavoriteButton(library: library, id: drama.id),
-                ),
-              ],
-            );
+            final poster = MediaQuery.disableAnimationsOf(context)
+                ? cover
+                : Hero(tag: drama.id, child: cover);
             final details = Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisAlignment: horizontal
@@ -145,7 +144,11 @@ class DramaShelf extends StatelessWidget {
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  ep == null ? coverage : '${ep.title} · $coverage',
+                  ep != null
+                      ? '${ep.title} · $coverage'
+                      : preview != null
+                      ? '${(preview.durationMs! / 1000).round()} 秒片段 · $coverage'
+                      : coverage,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: Theme.of(context).textTheme.bodySmall
@@ -170,6 +173,34 @@ class DramaShelf extends StatelessWidget {
                   ),
               ],
             );
+            final content = horizontal
+                ? Row(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      SizedBox(width: posterWidth, child: poster),
+                      Expanded(
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 14),
+                          child: details,
+                        ),
+                      ),
+                    ],
+                  )
+                : Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      SizedBox(height: width * 1.25, child: poster),
+                      Expanded(
+                        child: Align(
+                          alignment: Alignment.topLeft,
+                          child: Padding(
+                            padding: const EdgeInsets.fromLTRB(2, 8, 2, 2),
+                            child: details,
+                          ),
+                        ),
+                      ),
+                    ],
+                  );
             return Card.filled(
               margin: EdgeInsets.zero,
               color: horizontal
@@ -184,38 +215,30 @@ class DramaShelf extends StatelessWidget {
                     : BorderSide.none,
               ),
               clipBehavior: Clip.antiAlias,
-              child: InkWell(
-                onTap: () => onOpen(drama, image, progress == null ? null : ep),
-                child: horizontal
-                    ? Row(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          SizedBox(width: posterWidth, child: poster),
-                          Expanded(
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 14,
-                              ),
-                              child: details,
-                            ),
-                          ),
-                        ],
-                      )
-                    : Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          SizedBox(height: width * 1.25, child: poster),
-                          Expanded(
-                            child: Align(
-                              alignment: Alignment.topLeft,
-                              child: Padding(
-                                padding: const EdgeInsets.fromLTRB(2, 8, 2, 2),
-                                child: details,
-                              ),
-                            ),
-                          ),
-                        ],
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  Semantics(
+                    button: true,
+                    child: InkWell(
+                      onTap: () =>
+                          onOpen(drama, image, progress == null ? null : ep),
+                      child: content,
+                    ),
+                  ),
+                  PositionedDirectional(
+                    start: 0,
+                    top: 2,
+                    width: posterWidth,
+                    child: Align(
+                      alignment: AlignmentDirectional.topEnd,
+                      child: Padding(
+                        padding: const EdgeInsetsDirectional.only(end: 2),
+                        child: FavoriteButton(library: library, id: drama.id),
                       ),
+                    ),
+                  ),
+                ],
               ),
             );
           },

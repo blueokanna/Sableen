@@ -129,6 +129,35 @@ fn catalog_preserves_every_distinct_verified_resolution() {
 }
 
 #[test]
+fn empty_media_keeps_only_a_nonempty_published_inventory() {
+    let catalog = r#"{"version":1,"dramas":[{"id":"s","title":"S","tags":["A"],"episode_count":2,"published_ids":["1","2"],"episodes":[]}]}"#;
+    let season = parse_catalog(catalog.into()).unwrap().remove(0);
+    assert!(season.episodes.is_empty());
+    assert_eq!(season.published_ids.unwrap(), ["1", "2"]);
+    for invalid in [
+        catalog.replace(r#""published_ids":["1","2"],"#, ""),
+        catalog.replace(r#"2,"published_ids":["1","2"]"#, r#"0,"published_ids":[]"#),
+    ] {
+        assert!(parse_catalog(invalid.into()).is_err());
+    }
+}
+
+#[test]
+fn full_episodes_in_a_season_need_distinct_media() {
+    let file = format!(
+        r#""title":"E","url":"https://cdn.example.org/e.mp4","durationMs":80000,"listedMs":80000,"bytes":200,"sha256":"{:064x}""#,
+        1
+    );
+    let json = format!(
+        r#"{{"version":1,"dramas":[{{"id":"s","title":"S","tags":["A"],"episodes":[{{"id":"1",{file}}},{{"id":"2",{file}}}]}}]}}"#
+    );
+    assert_eq!(
+        parse_catalog(json.into_bytes()).unwrap_err(),
+        "same full media for different episodes"
+    );
+}
+
+#[test]
 fn ranking_uses_watched_time_and_half_life() {
     let old = Progress {
         watched_ms: 1000,
@@ -226,6 +255,26 @@ fn bundled_catalogs_have_unique_ids_and_valid_media() {
                 assert!(episode.duration_ms.is_some_and(|ms| ms > 0));
                 assert!(episode.listed_ms.is_some_and(|ms| ms > 0));
             }
+        }
+    }
+}
+
+#[test]
+fn bundled_publisher_editions_parse_as_full_episodes() {
+    let files = include_bytes!("../../assets/publishers/flickreels.json");
+    let editions = parse_catalog(files.to_vec()).unwrap();
+    assert!(!editions.is_empty());
+    for edition in editions {
+        assert!(!edition.episodes.is_empty());
+        for episode in edition.episodes {
+            assert!(episode.url.starts_with("https://www.flickreels.net/"));
+            assert!(episode.sha256.is_some() && episode.bytes.is_some());
+            assert!(
+                episode
+                    .duration_ms
+                    .zip(episode.listed_ms)
+                    .is_some_and(|(actual, listed)| actual > 0 && actual.abs_diff(listed) <= 1000)
+            );
         }
     }
 }

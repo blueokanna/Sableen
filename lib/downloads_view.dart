@@ -25,7 +25,7 @@ Future<String?> offlinePath(Episode episode) async {
 
 void releaseOfflinePath(String? path) => _downloads.releasePath(path);
 
-String playbackUrl(Episode episode) => mediaUrl(episode);
+Future<String> playbackUrl(Episode episode) async => mediaUrl(episode);
 
 Widget downloadButton(
   List<Drama> catalog, {
@@ -99,17 +99,17 @@ class _DownloadSheetState extends State<_DownloadSheet> {
                   icon: const Icon(Icons.download),
                   label: Text('${context.zh('下载', '下載')} ${episode!.title}'),
                 ),
-                if (drama.episodes.length > 1)
+                if (drama.fullEpisodes.length > 1)
                   TextButton(
                     onPressed: () {
-                      for (final e in drama.episodes) {
+                      for (final e in drama.fullEpisodes) {
                         _downloads.add(drama.title, e);
                       }
                     },
                     child: Text(
                       context.zh(
-                        '下载已收录的 ${drama.episodes.length} 集正片',
-                        '下載已收錄的 ${drama.episodes.length} 集正片',
+                        '下载已收录的 ${drama.fullEpisodes.length} 集正片',
+                        '下載已收錄的 ${drama.fullEpisodes.length} 集正片',
                       ),
                     ),
                   ),
