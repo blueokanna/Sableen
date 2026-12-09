@@ -160,13 +160,14 @@ fn mix_columns(state: &mut [[u8; 4]; 4]) {
         }
         value
     };
-    for i in 0..4 {
-        let t = state[0][i] ^ state[1][i] ^ state[2][i] ^ state[3][i];
-        let u = state[0][i];
-        state[0][i] ^= t ^ xt(state[0][i] ^ state[1][i]);
-        state[1][i] ^= t ^ xt(state[1][i] ^ state[2][i]);
-        state[2][i] ^= t ^ xt(state[2][i] ^ state[3][i]);
-        state[3][i] ^= t ^ xt(state[3][i] ^ u);
+    let [first, second, third, fourth] = state;
+    for (i, first_byte) in first.iter_mut().enumerate() {
+        let original = *first_byte;
+        let total = original ^ second[i] ^ third[i] ^ fourth[i];
+        *first_byte ^= total ^ xt(original ^ second[i]);
+        second[i] ^= total ^ xt(second[i] ^ third[i]);
+        third[i] ^= total ^ xt(third[i] ^ fourth[i]);
+        fourth[i] ^= total ^ xt(fourth[i] ^ original);
     }
 }
 

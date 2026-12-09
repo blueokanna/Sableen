@@ -38,6 +38,14 @@ adb install -r build/app/outputs/flutter-apk/app-release.apk
 adb shell am start -W -n com.blue.sableen/.MainActivity
 ```
 
+## 播放布局与缓存
+
+手机上下滑动切集，播放器可在系统锁定方向时局部旋转，同时旋转状态栏和手势区的内边距。窗口宽度达到 900 dp 时，选集使用右侧面板。平板和桌面增加上集、下集按钮，键盘仍可用 `↑`、`↓` 切集，`J` 选集，`F` 切换全屏。系统开启减少动态效果时，滑动照常切集，画面保持静止。 [播放布局](../lib/playback_chrome.dart) · [切集手势](../lib/episode_swipe.dart)
+
+切集复用同一个播放器，视频组件持续挂载。libmpv 解复用缓存的前向与回看上限在移动端分别为 12 MiB 和 2 MiB，在桌面分别为 16 MiB 和 4 MiB。磁盘缓存保持关闭。解码帧、纹理和系统播放器资源有各自的开销，进程总内存需单独测量。海报按显示尺寸解码，图像缓存上限为 24 MiB。滚动弹幕最多复用 64 份文字排版，离开弹幕层时释放。 [播放缓存](../lib/player_open.dart) · [弹幕排版](../lib/danmaku.dart)
+
+测量 Android 播放内存时，在同一台设备、同一进程内播放同一组剧集和清晰度。分别在进入前、首帧后、往返切集后和返回剧场后运行 `adb -s SERIAL shell dumpsys meminfo com.blue.sableen`，记录 `TOTAL PSS`、`Native Heap` 和 `Graphics`，并在每个阶段使用相同的等待时间。播放器、CENC 会话及减少动态效果的回归可以单独运行。 [播放集成测试](../integration_test/playback_test.dart) · [布局与手势测试](../test/playback_presentation_test.dart)
+
 ## 原生 CENC
 
 在剧单分集及相应加密清晰度记录中配置媒体 HTTPS `url`、字节数 `bytes`、密文 `sha256` 和片方 HTTPS `clearKeyUrl`。Rust 从 `tenc` 读取并去重 KID，向端点提交 `type` 为 `temporary` 的 JSON POST。授权端点需返回 `keys` 数组，元素为 `kty` 等于 `oct` 的 JWK，`kid` 和 `k` 使用无填充 base64url。[剧单验证](../rust/src/api/library.rs) · [授权实现](../rust/src/cenc/license.rs)

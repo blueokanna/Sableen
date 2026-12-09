@@ -1,5 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'playback_window.dart';
+
 Future<T?> showPlayerSheet<T>({
   required BuildContext context,
   required WidgetBuilder builder,
@@ -33,16 +35,21 @@ Future<T?> showPlayerSheet<T>({
   // The Navigator overlay is outside the locally rotated player on locked phones.
   return showDialog<T>(
     context: context,
-    builder: (context) => RotatedBox(
-      quarterTurns: MediaQuery.orientationOf(context) == Orientation.portrait
-          ? 1
-          : 0,
-      child: Dialog(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 560),
-          child: builder(context),
+    builder: (context) {
+      final mediaQuery = MediaQuery.of(context);
+      final rotate = mediaQuery.orientation == Orientation.portrait;
+      return RotatedBox(
+        quarterTurns: rotate ? 1 : 0,
+        child: MediaQuery(
+          data: rotate ? clockwisePlaybackViewport(mediaQuery) : mediaQuery,
+          child: Dialog(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 560),
+              child: Builder(builder: builder),
+            ),
+          ),
         ),
-      ),
-    ),
+      );
+    },
   );
 }

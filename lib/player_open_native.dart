@@ -1,6 +1,7 @@
 import 'package:media_kit/media_kit.dart';
 
 import 'native_stream.dart';
+import 'player_open.dart' show playbackDemuxBackBytes;
 
 /// media_kit 1.2.6 enables an on-disk demux cache and opens even a single URI
 /// via a temporary playlist. Submit this track directly to libmpv.
@@ -18,6 +19,8 @@ Future<void> openPlayerMedia(
   if (await native.getProperty('cache-on-disk') != 'no') {
     throw StateError('The decoder could not disable its disk cache');
   }
+  // Keep enough history for short seeks without mirroring the entire forward buffer.
+  await native.setProperty('demuxer-max-back-bytes', '$playbackDemuxBackBytes');
   await NativePlayer.lock.synchronized(() async {
     await native.stop(synchronized: false);
     await native.pause(synchronized: false);

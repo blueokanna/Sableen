@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter/widgets.dart' show BuildContext, View;
+import 'package:flutter/widgets.dart'
+    show BuildContext, EdgeInsets, MediaQueryData, Size, View;
 import 'package:media_kit_video/media_kit_video.dart';
 
 import 'web_video_stub.dart'
@@ -44,6 +45,19 @@ bool playbackOnPhone(BuildContext context) {
   }
   final display = View.of(context).display;
   return display.size.shortestSide / display.devicePixelRatio < 600;
+}
+
+/// Gives controls and system insets the same coordinates as a rotated surface.
+MediaQueryData clockwisePlaybackViewport(MediaQueryData data) {
+  EdgeInsets rotate(EdgeInsets insets) =>
+      EdgeInsets.fromLTRB(insets.top, insets.right, insets.bottom, insets.left);
+  return data.copyWith(
+    size: Size(data.size.height, data.size.width),
+    padding: rotate(data.padding),
+    viewPadding: rotate(data.viewPadding),
+    viewInsets: rotate(data.viewInsets),
+    systemGestureInsets: rotate(data.systemGestureInsets),
+  );
 }
 
 enum PhoneOrientation { automatic, landscape, portrait }

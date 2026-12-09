@@ -103,18 +103,23 @@ class DramaShelf extends StatelessWidget {
                     .ceil() *
                 32;
             final asset = library.posters[drama.id];
-            final ImageProvider image = asset != null
-                ? ResizeImage(
-                    AssetImage(asset),
-                    width: pixels.clamp(32, 560),
-                    policy: ResizeImagePolicy.fit,
-                  )
+            final ImageProvider original = asset != null
+                ? AssetImage(asset)
                 : drama.cover == null
                 ? const AssetImage('assets/brand/sableen.png')
                 : NetworkImage(
                     drama.cover!,
                     webHtmlElementStrategy: WebHtmlElementStrategy.fallback,
                   );
+            final resize = asset != null || (!kIsWeb && drama.cover != null);
+            final ImageProvider image = resize
+                ? ResizeImage(
+                    original,
+                    width: pixels.clamp(32, 560),
+                    height: (pixels * 3 ~/ 2).clamp(48, 840),
+                    policy: ResizeImagePolicy.fit,
+                  )
+                : original;
             final cover = ClipRRect(
               borderRadius: BorderRadius.circular(horizontal ? 0 : 12),
               child: Image(

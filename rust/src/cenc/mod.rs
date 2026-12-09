@@ -217,6 +217,17 @@ fn serve(req: Request, movie: &Movie, closed: &AtomicBool) -> io::Result<()> {
         }
         None => (200, 0, size),
     };
+    if req.method() == &Method::Head {
+        let response = Response::new(
+            StatusCode(status),
+            headers,
+            io::empty(),
+            Some(end - start),
+            None,
+        )
+        .with_chunked_threshold(usize::MAX);
+        return req.respond(response);
+    }
     let reader = SessionReader {
         data: BufReader::with_capacity(
             BLOCK.min(end - start),

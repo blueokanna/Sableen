@@ -13,7 +13,9 @@ import 'src/rust/frb_generated.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
-  PaintingBinding.instance.imageCache.maximumSizeBytes = 24 * 1024 * 1024;
+  PaintingBinding.instance.imageCache
+    ..maximumSize = 96
+    ..maximumSizeBytes = 24 * 1024 * 1024;
   runApp(const Sableen());
 }
 

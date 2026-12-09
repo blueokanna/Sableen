@@ -164,7 +164,7 @@ class _DanmakuSettingsDialogState extends State<DanmakuSettingsDialog> {
   );
 }
 
-class DanmakuOverlay extends StatelessWidget {
+class DanmakuOverlay extends StatefulWidget {
   const DanmakuOverlay({
     super.key,
     required this.position,
@@ -174,17 +174,78 @@ class DanmakuOverlay extends StatelessWidget {
   final DanmakuSettings settings;
 
   @override
+  State<DanmakuOverlay> createState() => _DanmakuOverlayState();
+}
+
+class _DanmakuOverlayState extends State<DanmakuOverlay> {
+  final _layoutCache = _DanmakuLayoutCache();
+
+  @override
+  void dispose() {
+    _layoutCache.clear();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) => IgnorePointer(
     child: RepaintBoundary(
-      child: CustomPaint(painter: _DanmakuPainter(position, settings)),
+      child: CustomPaint(
+        painter: _DanmakuPainter(
+          widget.position,
+          widget.settings,
+          _layoutCache,
+        ),
+      ),
     ),
   );
 }
 
+class _DanmakuLayoutCache {
+  static const _limit = 64;
+  final _text = <String, TextPainter>{};
+  double? _width;
+  double? _opacity;
+  late TextStyle _style;
+
+  void prepare(double width, double opacity) {
+    if (width == _width && opacity == _opacity) return;
+    clear();
+    _width = width;
+    _opacity = opacity;
+    _style = TextStyle(
+      color: Colors.white.withValues(alpha: opacity),
+      fontSize: 17,
+      fontWeight: FontWeight.w600,
+      shadows: const [Shadow(color: Colors.black87, blurRadius: 3)],
+    );
+  }
+
+  TextPainter get(String text) {
+    final retained = _text.remove(text);
+    if (retained != null) return _text[text] = retained;
+    if (_text.length == _limit) _text.remove(_text.keys.first)?.dispose();
+    return _text[text] = TextPainter(
+      text: TextSpan(text: text, style: _style),
+      textDirection: TextDirection.ltr,
+      maxLines: 1,
+      ellipsis: '…',
+    )..layout(maxWidth: _width!);
+  }
+
+  void clear() {
+    for (final layout in _text.values) {
+      layout.dispose();
+    }
+    _text.clear();
+  }
+}
+
 class _DanmakuPainter extends CustomPainter {
-  _DanmakuPainter(this.position, this.settings) : super(repaint: position);
+  _DanmakuPainter(this.position, this.settings, this.cache)
+    : super(repaint: position);
   final ValueListenable<int> position;
   final DanmakuSettings settings;
+  final _DanmakuLayoutCache cache;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -207,23 +268,13 @@ class _DanmakuPainter extends CustomPainter {
       }
     }
     final laneEdge = List<double>.filled(rows, double.negativeInfinity);
-    final style = TextStyle(
-      color: Colors.white.withValues(alpha: settings.opacity),
-      fontSize: 17,
-      fontWeight: FontWeight.w600,
-      shadows: const [Shadow(color: Colors.black87, blurRadius: 3)],
-    );
+    cache.prepare(size.width * .85, settings.opacity);
     canvas.save();
     canvas.clipRect(Offset.zero & size);
     for (var i = start; i < math.min(cues.length, start + rows * 8); i++) {
       final cue = cues[i];
       if (cue.timeMs > position.value) break;
-      final painter = TextPainter(
-        text: TextSpan(text: cue.text, style: style),
-        textDirection: TextDirection.ltr,
-        maxLines: 1,
-        ellipsis: '…',
-      )..layout(maxWidth: size.width * .85);
+      final painter = cache.get(cue.text);
       final x =
           size.width -
           (position.value - cue.timeMs) /
@@ -234,12 +285,11 @@ class _DanmakuPainter extends CustomPainter {
         painter.paint(canvas, Offset(x, 44 + 25.0 * lane));
         laneEdge[lane] = x + painter.width;
       }
-      painter.dispose();
     }
     canvas.restore();
   }
 
   @override
   bool shouldRepaint(_DanmakuPainter oldDelegate) =>
-      oldDelegate.settings != settings;
+      oldDelegate.settings != settings || oldDelegate.position != position;
 }

@@ -11,11 +11,13 @@ import 'danmaku.dart';
 import 'design.dart';
 import 'episode_media.dart';
 import 'episode_picker.dart';
+import 'episode_swipe.dart';
 import 'favorite_button.dart';
 import 'library.dart';
 import 'offline.dart';
 import 'player_open.dart';
 import 'player_sheet.dart';
+import 'playback_chrome.dart';
 import 'playback_shortcuts.dart';
 import 'playback_stall.dart';
 import 'playback_window.dart';
@@ -67,6 +69,7 @@ class Theater extends StatefulWidget {
 class _TheaterState extends State<Theater> with WidgetsBindingObserver {
   late final Player player;
   late final VideoController video;
+  late final Widget videoSurface;
   final subscriptions = <StreamSubscription<dynamic>>[];
   final elapsed = Stopwatch();
   final timeline = ValueNotifier(0);
@@ -88,6 +91,7 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
   bool choosingEpisode = false;
   DanmakuSettings danmaku = const DanmakuSettings();
   ({String url, DateTime requested, Future<String?> address})? prefetch;
+  bool checkedPrefetch = false;
   Timer? hideControls;
   Timer? stallTimer;
   PlaybackStall stall = PlaybackStall();
@@ -97,7 +101,6 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
   double? dragging;
   double requested = 0;
   int? pendingStart;
-  double swipeDistance = 0;
   String? localSource;
   String? cencSource;
   int openRevision = 0;
@@ -130,9 +133,9 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
     episode = widget.initialFile ?? drama.episodes[index];
     playedInSession.add(drama.id);
     player = Player(
-      configuration: const PlayerConfiguration(
-        bufferSize: 16 * 1024 * 1024,
-        protocolWhitelist: [
+      configuration: PlayerConfiguration(
+        bufferSize: playbackDemuxAheadBytes,
+        protocolWhitelist: const [
           'http',
           'https',
           'httpproxy',
@@ -150,6 +153,26 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
         vo: _androidEmulator ? 'mediacodec_embed' : null,
         hwdec: _androidEmulator ? 'mediacodec' : null,
       ),
+    );
+    // Keep the texture subtree mounted when geometry, metadata or controls change.
+    videoSurface = RepaintBoundary(
+      child: kIsWeb
+          ? ValueListenableBuilder<int?>(
+              valueListenable: video.id,
+              builder: (_, id, _) => id == null
+                  ? const SizedBox.shrink()
+                  : HtmlElementView(
+                      viewType: 'com.alexmercerind.media_kit_video.$id',
+                    ),
+            )
+          : Video(
+              controller: video,
+              controls: null,
+              pauseUponEnteringBackgroundMode: false,
+              subtitleViewConfiguration: const SubtitleViewConfiguration(
+                visible: false,
+              ),
+            ),
     );
     subscriptions.addAll([
       player.stream.position.listen(_position),
@@ -373,20 +396,19 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
   }
 
   void _prefetchFollowing(int position, int duration) {
-    if (widget.preferOffline ||
+    if (checkedPrefetch ||
+        background ||
+        widget.preferOffline ||
         position < 1000 ||
         duration <= 0 ||
         duration - position > 30000) {
       return;
     }
+    checkedPrefetch = true;
     final next = drama.nextEpisodeIndex(index);
     if (next == null) return;
     final file = drama.episodes[next];
-    if (file.needsHongguoAppStream ||
-        !canPrefetchPlayback(file) ||
-        prefetch?.url == file.url) {
-      return;
-    }
+    if (!canPrefetchPlayback(file)) return;
     prefetch = (
       url: file.url,
       requested: DateTime.now(),
@@ -413,6 +435,7 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
     final existing = (drama.id, episode.id);
     final prepared = prefetch;
     prefetch = null;
+    checkedPrefetch = false;
     opening = true;
     mediaOpened = false;
     awaitingNetworkStart = false;
@@ -510,13 +533,19 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
       if (!current()) return;
       awaitingNetworkStart = false;
       final cenc = cencSource;
+      final local = localSource;
       cencSource = null;
+      localSource = null;
       try {
         await Future.wait([
           if (cenc != null) closeCencPlayback(url: cenc),
           player.stop(),
         ]);
-      } catch (_) {}
+      } catch (_) {
+        // A failing decoder must still release the acquired offline file.
+      } finally {
+        releaseOfflinePath(local);
+      }
       if (!current()) return;
       failed = true;
       needsStreamingWorker = error is StreamingWorkerUnavailable;
@@ -535,33 +564,49 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
     _update();
   }
 
-  Future<void> _advance({bool manual = false}) async {
+  EpisodeChoice? _adjacentEpisode(int offset) {
+    final next = offset > 0
+        ? drama.nextEpisodeIndex(index)
+        : drama.previousEpisodeIndex(index);
+    if (next != null) return (season: drama, index: next);
+    final atBoundary = offset > 0
+        ? drama.endsSeasonAt(index)
+        : drama.startsSeasonAt(index);
+    if (!atBoundary) return null;
+    final season = widget.library.neighboringSeason(drama, offset);
+    if (season == null) return null;
+    final first = drama.adjacentSeasonEpisode(season, offset);
+    return first == null ? null : (season: season, index: first);
+  }
+
+  bool get _canChangeEpisode =>
+      !opening &&
+      !choosingNext &&
+      !choosingEpisode &&
+      !seeking &&
+      dragging == null &&
+      !closed &&
+      !background &&
+      !smallWindow;
+
+  Future<void> _advance() async {
     if (opening ||
         choosingNext ||
+        choosingEpisode ||
         seeking ||
         closed ||
         background ||
-        !manual && !episode.isFullLength && !episode.playsHongguoApp) {
+        (!episode.isFullLength && !episode.playsHongguoApp)) {
       return;
     }
-    final next = drama.nextEpisodeIndex(index);
+    final next = _adjacentEpisode(1);
     if (next != null) {
-      await _open(next);
+      await _open(next.index, series: next.season);
       return;
     }
-    if (!drama.endsSeasonAt(index)) {
-      if (manual) _reveal();
-      return;
-    }
-    final nextSeason = widget.library.neighboringSeason(drama, 1);
-    if (nextSeason != null) {
-      final first = drama.adjacentSeasonEpisode(nextSeason, 1);
-      if (first != null) await _open(first, series: nextSeason);
-      if (first == null && manual) _reveal();
-      return;
-    }
-    if (!completed) {
-      if (manual) _reveal();
+    if (!completed ||
+        !drama.endsSeasonAt(index) ||
+        widget.library.neighboringSeason(drama, 1) != null) {
       return;
     }
     choosingNext = true;
@@ -578,32 +623,19 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
       if (!closed) _reveal();
     } finally {
       choosingNext = false;
+      _update();
     }
   }
 
-  void _swipeEnd(DragEndDetails details) {
-    final distance = swipeDistance;
-    final velocity = details.primaryVelocity ?? 0;
-    swipeDistance = 0;
-    if (distance.abs() < 44 && velocity.abs() < 450) return;
-    _stepEpisode((distance.abs() >= 44 ? distance : velocity) < 0 ? 1 : -1);
-  }
-
-  void _stepEpisode(int offset) {
-    if (opening || choosingNext || seeking || closed || background) return;
-    if (offset > 0) {
-      unawaited(_advance(manual: true));
-    } else if (drama.previousEpisodeIndex(index) case final previous?) {
-      unawaited(_open(previous));
-    } else if (drama.startsSeasonAt(index)) {
-      final earlier = widget.library.neighboringSeason(drama, -1);
-      final last = earlier == null
-          ? null
-          : drama.adjacentSeasonEpisode(earlier, -1);
-      if (earlier != null && last != null) {
-        unawaited(_open(last, series: earlier));
-      }
+  bool _stepEpisode(int offset) {
+    if (!_canChangeEpisode) return false;
+    if (_adjacentEpisode(offset) case final target?) {
+      unawaited(_open(target.index, series: target.season));
+      return true;
     }
+    if (offset > 0 && completed) unawaited(_advance());
+    _reveal();
+    return false;
   }
 
   void _seekBy(int offsetMs) {
@@ -788,8 +820,10 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
     final revision = ++visibilityChange;
     if (state == AppLifecycleState.resumed ||
         state == AppLifecycleState.inactive) {
+      final wasBackground = background;
       background = false;
       _cadence();
+      if (wasBackground) _update();
       return;
     }
     unawaited(_checkVisibility(state, revision));
@@ -810,7 +844,9 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
     background = !visible;
     _resetEvidence();
     _cadence();
+    _update();
     if (background) {
+      prefetch = null;
       awaitingNetworkStart = false;
       await player.pause();
       if (!closed) _save();
@@ -833,34 +869,29 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
       unawaited(s.cancel());
     }
     timeline.dispose();
-    if (cencSource case final url?) unawaited(closeCencPlayback(url: url));
-    unawaited(
-      player.dispose().whenComplete(() => releaseOfflinePath(localSource)),
-    );
+    final source = localSource;
+    final url = cencSource;
+    localSource = null;
+    cencSource = null;
+    unawaited(_disposePlayback(source, url));
     super.dispose();
+  }
+
+  Future<void> _disposePlayback(String? file, String? url) async {
+    try {
+      await Future.wait([
+        player.dispose(),
+        if (url != null) closeCencPlayback(url: url),
+      ]);
+    } catch (error) {
+      if (kDebugMode) debugPrint('Playback teardown failed: $error');
+    } finally {
+      releaseOfflinePath(file);
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    final surface = kIsWeb
-        // media_kit registers one HTML video element per controller. Keep its
-        // view mounted while track dimensions reset so Chrome can finish play().
-        ? ValueListenableBuilder<int?>(
-            valueListenable: video.id,
-            builder: (_, id, _) => id == null
-                ? const SizedBox.shrink()
-                : HtmlElementView(
-                    viewType: 'com.alexmercerind.media_kit_video.$id',
-                  ),
-          )
-        : Video(
-            controller: video,
-            controls: null,
-            pauseUponEnteringBackgroundMode: false,
-            subtitleViewConfiguration: const SubtitleViewConfiguration(
-              visible: false,
-            ),
-          );
     final controls = Row(
       children: [
         IconButton.filled(
@@ -881,31 +912,48 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
                 0.0,
                 math.max(1, duration).toDouble(),
               );
-              return Row(
-                children: [
-                  Expanded(
-                    child: Slider(
-                      value: value,
-                      max: math.max(1, duration).toDouble(),
-                      semanticFormatterCallback: (v) =>
-                          playbackClock(v.round()),
-                      onChanged: opening || seeking || failed || duration <= 0
-                          ? null
-                          : (v) {
-                              dragging = v;
-                              timeline.value = v.round();
-                            },
-                      onChangeEnd: (v) {
-                        dragging = null;
-                        _reveal();
-                        unawaited(_seek(v.round()));
+              final slider = Slider(
+                value: value,
+                max: math.max(1, duration).toDouble(),
+                semanticFormatterCallback: (v) => playbackClock(v.round()),
+                onChanged: opening || seeking || failed || duration <= 0
+                    ? null
+                    : (v) {
+                        dragging = v;
+                        timeline.value = v.round();
                       },
-                    ),
-                  ),
-                  Text(
-                    '${playbackClock(value.round())} / ${playbackClock(duration)}',
-                  ),
-                ],
+                onChangeEnd: (v) {
+                  dragging = null;
+                  _reveal();
+                  unawaited(_seek(v.round()));
+                },
+              );
+              final clock = Text(
+                '${playbackClock(value.round())} / ${playbackClock(duration)}',
+                style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+              );
+              return LayoutBuilder(
+                builder: (context, constraints) {
+                  final clockWidth =
+                      MediaQuery.textScalerOf(context).scale(14) * 9;
+                  if (constraints.maxWidth < clockWidth + 132) {
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        SizedBox(width: double.infinity, child: slider),
+                        clock,
+                      ],
+                    );
+                  }
+                  return Row(
+                    children: [
+                      Expanded(child: slider),
+                      clock,
+                    ],
+                  );
+                },
               );
             },
           ),
@@ -916,35 +964,35 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
         landscape &&
         !smallWindow &&
         MediaQuery.orientationOf(context) == Orientation.portrait;
+    final mediaQuery = MediaQuery.of(context);
     final seasons = widget.library.seasonsFor(drama);
     final width = player.state.width ?? 0;
     final height = player.state.height ?? 0;
+    final handset = playbackOnPhone(context);
     final theater = RotatedBox(
       quarterTurns: rotate ? 1 : 0,
       child: Scaffold(
         backgroundColor: Colors.black,
         body: MouseRegion(
           onHover: (_) => _reveal(),
-          child: GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            excludeFromSemantics: true,
-            onVerticalDragStart: smallWindow ? null : (_) => swipeDistance = 0,
-            onVerticalDragUpdate: smallWindow
-                ? null
-                : (details) => swipeDistance += details.primaryDelta ?? 0,
-            onVerticalDragEnd: smallWindow ? null : _swipeEnd,
-            child: Stack(
+          child: EpisodeSwipe(
+            enabled: _canChangeEpisode,
+            canStep: (offset) => _adjacentEpisode(offset) != null,
+            onStep: _stepEpisode,
+            picture: ClipRect(
+              child: FittedBox(
+                fit: fill && !smallWindow ? BoxFit.cover : BoxFit.contain,
+                clipBehavior: Clip.hardEdge,
+                child: SizedBox(
+                  width: width > 0 && height > 0 ? width.toDouble() : 360,
+                  height: width > 0 && height > 0 ? height.toDouble() : 640,
+                  child: videoSurface,
+                ),
+              ),
+            ),
+            overlay: Stack(
               fit: StackFit.expand,
               children: [
-                FittedBox(
-                  fit: fill && !smallWindow ? BoxFit.cover : BoxFit.contain,
-                  clipBehavior: Clip.hardEdge,
-                  child: SizedBox(
-                    width: width > 0 && height > 0 ? width.toDouble() : 360,
-                    height: width > 0 && height > 0 ? height.toDouble() : 640,
-                    child: surface,
-                  ),
-                ),
                 if (widget.poster case final poster?
                     when drama.id == widget.drama.id &&
                         !MediaQuery.disableAnimationsOf(context))
@@ -1016,234 +1064,158 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
                         ],
                       ),
                     ),
-                  AnimatedSwitcher(
-                    duration: motion(context),
-                    switchInCurve: fluidCurve,
-                    child: showControls || failed
-                        ? SafeArea(
-                            child: Padding(
-                              padding: const EdgeInsets.all(8),
-                              child: Column(
-                                children: [
-                                  OverflowBar(
-                                    alignment: MainAxisAlignment.end,
-                                    overflowAlignment: OverflowBarAlignment.end,
-                                    children: [
-                                      IconButton.filledTonal(
-                                        tooltip: MaterialLocalizations.of(
-                                          context,
-                                        ).backButtonTooltip,
-                                        onPressed: () =>
-                                            Navigator.maybePop(context),
-                                        icon: const Icon(
-                                          Icons.arrow_back_rounded,
-                                        ),
-                                      ),
-                                      FavoriteButton(
-                                        library: widget.library,
-                                        id: drama.id,
-                                      ),
-                                      if (seasons.length > 1)
-                                        IconButton.filledTonal(
-                                          tooltip: '系列全季',
-                                          icon: const Icon(
-                                            Icons.collections_bookmark_outlined,
-                                          ),
-                                          onPressed: opening || seeking
-                                              ? null
-                                              : () => _selectEpisode(
-                                                  rotate,
-                                                  selectSeasonFirst: true,
-                                                ),
-                                        ),
-                                      downloadButton(
-                                        widget.library.downloadCatalog,
-                                        drama: drama,
-                                        episode: episode,
-                                        rotated: rotate,
-                                      ),
-                                      IconButton.filledTonal(
-                                        tooltip: landscape
-                                            ? context.zh('跟随设备方向', '跟隨裝置方向')
-                                            : context.zh('横屏播放', '橫向播放'),
-                                        onPressed: _toggleLandscape,
-                                        icon: const Icon(
-                                          Icons.screen_rotation_outlined,
-                                        ),
-                                      ),
-                                      IconButton.filledTonal(
-                                        tooltip: isFullscreen
-                                            ? context.zh('退出全屏', '退出全螢幕')
-                                            : context.zh('全屏播放', '全螢幕播放'),
-                                        onPressed: _toggleFullscreen,
-                                        icon: Icon(
-                                          isFullscreen
-                                              ? Icons.fullscreen_exit_rounded
-                                              : Icons.fullscreen_rounded,
-                                        ),
-                                      ),
-                                      PopupMenuButton<String>(
-                                        tooltip: context.zh('画面和弹幕', '畫面和彈幕'),
-                                        onSelected: (value) {
-                                          if (value == 'fit') {
-                                            setState(() => fill = !fill);
-                                          } else {
-                                            unawaited(_showDanmaku());
-                                          }
-                                        },
-                                        itemBuilder: (context) => [
-                                          PopupMenuItem(
-                                            value: 'fit',
-                                            child: Text(
-                                              fill
-                                                  ? context.zh(
-                                                      '显示完整画面',
-                                                      '顯示完整畫面',
-                                                    )
-                                                  : context.zh('铺满画面', '填滿畫面'),
-                                            ),
-                                          ),
-                                          PopupMenuItem(
-                                            value: 'comments',
-                                            child: Text(
-                                              context.zh('弹幕设置', '彈幕設定'),
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                      if (supportsPip)
-                                        IconButton.filledTonal(
-                                          tooltip: context.zh('小窗播放', '小窗播放'),
-                                          onPressed: () async {
-                                            final w = player.state.width ?? 0,
-                                                h = player.state.height ?? 0;
-                                            final ok = await enterSmallWindow(
-                                              w > 0 && h > 0 ? w / h : 1.0,
-                                            );
-                                            if (context.mounted && !ok) {
-                                              ScaffoldMessenger.of(context)
-                                                  .showSnackBar(
-                                                    SnackBar(
-                                                      content: Text(
-                                                        context.zh(
-                                                          '系统未开启小窗',
-                                                          '系統未開啟小窗',
-                                                        ),
-                                                      ),
-                                                    ),
-                                                  );
-                                            }
-                                          },
-                                          icon: const Icon(
-                                            Icons
-                                                .picture_in_picture_alt_rounded,
-                                          ),
-                                        ),
-                                    ],
-                                  ),
-                                  const Spacer(),
-                                  ConstrainedBox(
-                                    constraints: const BoxConstraints(
-                                      maxWidth: 720,
-                                    ),
-                                    child: Card.filled(
-                                      child: Padding(
-                                        padding: const EdgeInsets.fromLTRB(
-                                          12,
-                                          8,
-                                          16,
-                                          6,
-                                        ),
-                                        child: Column(
-                                          mainAxisSize: MainAxisSize.min,
-                                          children: [
-                                            Row(
-                                              children: [
-                                                Expanded(
-                                                  child: Text(
-                                                    '${drama.title} · ${episode.title}',
-                                                    maxLines: 1,
-                                                    overflow:
-                                                        TextOverflow.ellipsis,
-                                                    style: Theme.of(context)
-                                                        .textTheme
-                                                        .titleSmall,
-                                                  ),
-                                                ),
-                                                Tooltip(
-                                                  message: context.zh(
-                                                    '播放倍速',
-                                                    '播放倍速',
-                                                  ),
-                                                  child: TextButton(
-                                                    onPressed: opening
-                                                        ? null
-                                                        : () => _selectRate(
-                                                            rotate,
-                                                          ),
-                                                    child: Text(
-                                                      '${_rateLabel(player.state.rate)}×',
-                                                    ),
-                                                  ),
-                                                ),
-                                                VideoQuality(
-                                                  key: ValueKey(episode.id),
-                                                  player: player,
-                                                  episode: episode,
-                                                  selectFile: (file) {
-                                                    if (opening ||
-                                                        seeking ||
-                                                        closed) {
-                                                      return;
-                                                    }
-                                                    final source =
-                                                        drama.episodes[index];
-                                                    unawaited(
-                                                      _open(
-                                                        index,
-                                                        file: source
-                                                            .withEncoding(file),
-                                                        resumeMs: player
-                                                            .state
-                                                            .position
-                                                            .inMilliseconds,
-                                                        play: player
-                                                            .state
-                                                            .playing,
-                                                      ),
-                                                    );
-                                                  },
-                                                  enabled: !opening && !seeking,
-                                                  rotated: rotate,
-                                                ),
-                                                IconButton(
-                                                  tooltip: context.zh(
-                                                    '选集',
-                                                    '選集',
-                                                  ),
-                                                  icon: const Icon(
-                                                    Icons
-                                                        .video_library_outlined,
-                                                  ),
-                                                  onPressed: opening || seeking
-                                                      ? null
-                                                      : () => _selectEpisode(
-                                                          rotate,
-                                                        ),
-                                                ),
-                                              ],
-                                            ),
-                                            controls,
-                                          ],
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              ),
+                  PlaybackChrome(
+                    visible: showControls || failed,
+                    title: drama.title,
+                    episode: episode.title,
+                    transport: controls,
+                    back: IconButton.filledTonal(
+                      tooltip: MaterialLocalizations.of(context)
+                          .backButtonTooltip,
+                      onPressed: () => Navigator.maybePop(context),
+                      icon: const Icon(Icons.arrow_back_rounded),
+                    ),
+                    actions: [
+                      FavoriteButton(library: widget.library, id: drama.id),
+                      if (seasons.length > 1)
+                        IconButton.filledTonal(
+                          tooltip: '系列全季',
+                          icon: const Icon(Icons.collections_bookmark_outlined),
+                          onPressed: opening || seeking
+                              ? null
+                              : () => _selectEpisode(
+                                  rotate,
+                                  selectSeasonFirst: true,
+                                ),
+                        ),
+                      downloadButton(
+                        widget.library.downloadCatalog,
+                        drama: drama,
+                        episode: episode,
+                        rotated: rotate,
+                      ),
+                      if (handset)
+                        IconButton.filledTonal(
+                          tooltip: landscape
+                              ? context.zh('跟随设备方向', '跟隨裝置方向')
+                              : context.zh('横屏播放', '橫向播放'),
+                          onPressed: _toggleLandscape,
+                          icon: const Icon(Icons.screen_rotation_outlined),
+                        ),
+                      IconButton.filledTonal(
+                        tooltip: isFullscreen
+                            ? context.zh('退出全屏', '退出全螢幕')
+                            : context.zh('全屏播放', '全螢幕播放'),
+                        onPressed: _toggleFullscreen,
+                        icon: Icon(
+                          isFullscreen
+                              ? Icons.fullscreen_exit_rounded
+                              : Icons.fullscreen_rounded,
+                        ),
+                      ),
+                      PopupMenuButton<String>(
+                        tooltip: context.zh('画面和弹幕', '畫面和彈幕'),
+                        onSelected: (value) {
+                          if (value == 'fit') {
+                            setState(() => fill = !fill);
+                          } else {
+                            unawaited(_showDanmaku());
+                          }
+                        },
+                        itemBuilder: (context) => [
+                          PopupMenuItem(
+                            value: 'fit',
+                            child: Text(
+                              fill
+                                  ? context.zh('显示完整画面', '顯示完整畫面')
+                                  : context.zh('铺满画面', '填滿畫面'),
                             ),
-                          )
-                        : const SizedBox.shrink(),
+                          ),
+                          PopupMenuItem(
+                            value: 'comments',
+                            child: Text(context.zh('弹幕设置', '彈幕設定')),
+                          ),
+                        ],
+                      ),
+                      if (supportsPip)
+                        IconButton.filledTonal(
+                          tooltip: context.zh('小窗播放', '小窗播放'),
+                          onPressed: () async {
+                            final w = player.state.width ?? 0,
+                                h = player.state.height ?? 0;
+                            final ok = await enterSmallWindow(
+                              w > 0 && h > 0 ? w / h : 1.0,
+                            );
+                            if (context.mounted && !ok) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text(
+                                    context.zh('系统未开启小窗', '系統未開啟小窗'),
+                                  ),
+                                ),
+                              );
+                            }
+                          },
+                          icon: const Icon(
+                            Icons.picture_in_picture_alt_rounded,
+                          ),
+                        ),
+                    ],
+                    settings: [
+                      if (!handset) ...[
+                        IconButton(
+                          tooltip: context.zh('上一集', '上一集'),
+                          icon: const Icon(Icons.skip_previous_rounded),
+                          onPressed:
+                              _canChangeEpisode && _adjacentEpisode(-1) != null
+                              ? () => _stepEpisode(-1)
+                              : null,
+                        ),
+                        IconButton(
+                          tooltip: context.zh('下一集', '下一集'),
+                          icon: const Icon(Icons.skip_next_rounded),
+                          onPressed:
+                              _canChangeEpisode && _adjacentEpisode(1) != null
+                              ? () => _stepEpisode(1)
+                              : null,
+                        ),
+                      ],
+                      Tooltip(
+                        message: context.zh('播放倍速', '播放倍速'),
+                        child: TextButton(
+                          onPressed: opening ? null : () => _selectRate(rotate),
+                          child: Text('${_rateLabel(player.state.rate)}×'),
+                        ),
+                      ),
+                      VideoQuality(
+                        key: ValueKey(episode.id),
+                        player: player,
+                        episode: episode,
+                        selectFile: (file) {
+                          if (opening || seeking || closed) {
+                            return;
+                          }
+                          final source = drama.episodes[index];
+                          unawaited(
+                            _open(
+                              index,
+                              file: source.withEncoding(file),
+                              resumeMs: player.state.position.inMilliseconds,
+                              play: player.state.playing,
+                            ),
+                          );
+                        },
+                        enabled: !opening && !seeking,
+                        rotated: rotate,
+                      ),
+                      IconButton(
+                        tooltip: context.zh('选集', '選集'),
+                        icon: const Icon(Icons.video_library_outlined),
+                        onPressed: opening || seeking
+                            ? null
+                            : () => _selectEpisode(rotate),
+                      ),
+                    ],
                   ),
                 ],
               ],
@@ -1263,7 +1235,10 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
           _selectEpisode(rotate);
         }
       },
-      child: theater,
+      child: MediaQuery(
+        data: rotate ? clockwisePlaybackViewport(mediaQuery) : mediaQuery,
+        child: theater,
+      ),
     );
   }
 
@@ -1274,33 +1249,41 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
     if (choosingEpisode) return;
     choosingEpisode = true;
     final series = drama;
-    final picked = await showPlayerSheet<EpisodeChoice>(
-      context: context,
-      rotated: rotated,
-      sidePanel: true,
-      builder: (context) => CallbackShortcuts(
-        bindings: {
-          const SingleActivator(
-            LogicalKeyboardKey.keyJ,
-            includeRepeats: false,
-          ): () =>
-              Navigator.maybePop(context),
-        },
-        child: Focus(
-          autofocus: true,
-          child: EpisodePicker(
-            drama: series,
-            current: index,
-            seasons: widget.library.seasonsFor(series),
-            editionsFor: widget.library.editionsFor,
-            history: widget.library.history,
-            descriptionFor: widget.library.descriptionFor,
-            castFor: widget.library.castFor,
-            selectSeasonFirst: selectSeasonFirst,
+    final picked =
+        await showPlayerSheet<EpisodeChoice>(
+          context: context,
+          rotated: rotated,
+          sidePanel: true,
+          builder: (context) => CallbackShortcuts(
+            bindings: {
+              const SingleActivator(
+                LogicalKeyboardKey.keyJ,
+                includeRepeats: false,
+              ): () =>
+                  Navigator.maybePop(context),
+            },
+            child: Focus(
+              autofocus: true,
+              child: EpisodePicker(
+                drama: series,
+                current: index,
+                seasons: widget.library.seasonsFor(series),
+                editionsFor: widget.library.editionsFor,
+                history: widget.library.history,
+                descriptionFor: widget.library.descriptionFor,
+                castFor: widget.library.castFor,
+                selectSeasonFirst: selectSeasonFirst,
+              ),
+            ),
           ),
-        ),
-      ),
-    ).whenComplete(() => choosingEpisode = false);
+        ).whenComplete(() {
+          choosingEpisode = false;
+          _update();
+        });
+    if (!closed && picked == null && completed && !failed) {
+      await _advance();
+      return;
+    }
     if (!closed &&
         !opening &&
         !choosingNext &&

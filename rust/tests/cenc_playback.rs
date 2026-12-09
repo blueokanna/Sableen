@@ -50,6 +50,22 @@ fn decrypts_both_tracks_and_serves_seek_ranges() {
         INPUT.len().to_string()
     );
     assert!(head.body.collect().unwrap().is_empty());
+    let range_head = client
+        .request(url, Method::HEAD)
+        .header("range", "bytes=12-31")
+        .send()
+        .unwrap();
+    assert_eq!(range_head.status.as_u16(), 206);
+    assert_eq!(
+        range_head
+            .headers
+            .get("content-length")
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        "20"
+    );
+    assert!(range_head.body.collect().unwrap().is_empty());
     let full = client.get(url).unwrap().bytes().unwrap();
     assert_eq!(full.len(), INPUT.len());
     for (range, expected) in [

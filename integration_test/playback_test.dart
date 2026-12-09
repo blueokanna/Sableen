@@ -17,6 +17,7 @@ import 'package:sableen/hongguo_series.dart';
 import 'package:sableen/library.dart';
 import 'package:sableen/offline.dart';
 import 'package:sableen/playback.dart';
+import 'package:sableen/player_open.dart';
 import 'package:sableen/preferences.dart';
 import 'package:sableen/src/rust/api/library.dart'
     show Drama, Episode, Progress;
@@ -270,8 +271,16 @@ void main() {
       expect(uri, sessions.last);
       expect(uri, isNot(sessions.first));
       expect(
+        tester.widget<Video>(find.byType(Video)).controller.player,
+        same(player),
+      );
+      expect(
         await (player.platform as NativePlayer).getProperty('cache-on-disk'),
         'no',
+      );
+      expect(
+        await native.getProperty('demuxer-max-back-bytes'),
+        '$playbackDemuxBackBytes',
       );
       final client = HttpClient()..findProxy = (_) => 'DIRECT';
       addTearDown(() => client.close(force: true));
@@ -282,6 +291,7 @@ void main() {
       }
 
       expect(await status(sessions.first), 404);
+      expect(await status(uri), 200);
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump();
       final closing = Stopwatch()..start();

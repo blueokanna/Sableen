@@ -38,6 +38,14 @@ adb install -r build/app/outputs/flutter-apk/app-release.apk
 adb shell am start -W -n com.blue.sableen/.MainActivity
 ```
 
+## Playback layout and memory
+
+Vertical swipes switch episodes on handheld devices. When the OS holds the phone in portrait, the player can rotate its own layout and map system insets into the same coordinates. Episode selection opens at the side of viewports at least 900 dp wide. Tablets and desktops expose previous and next buttons, and keyboard users can press `Up` or `Down` to switch episodes, `J` to open the picker, or `F` to toggle fullscreen. With reduced motion enabled, swipes switch episodes without moving the picture. [Playback layout](../lib/playback_chrome.dart) · [Swipe handling](../lib/episode_swipe.dart)
+
+Each theater reuses one player and keeps the video widget mounted across episodes. The libmpv demux limits for forward and backward data are 12 MiB and 2 MiB on mobile and 16 MiB and 4 MiB on desktop. Disk caching is disabled. Decoded frames, textures, and platform resources contribute separately to process memory. Posters are decoded near their display size with a 24 MiB image cache budget. The timed comment overlay reuses up to 64 text layouts and disposes them when it is removed. [Buffer limits](../lib/player_open.dart) · [Comment overlays](../lib/danmaku.dart)
+
+Sample Android playback memory in one process on the same device using the same episodes and quality. Run `adb -s SERIAL shell dumpsys meminfo com.blue.sableen` before entering the player, after the first frame, after switching back and forth, and after returning to the theater. Record `TOTAL PSS`, `Native Heap`, and `Graphics` after the same wait at each stage. The player, CENC sessions, and reduced motion have separate regression tests. [Playback integration tests](../integration_test/playback_test.dart) · [Presentation tests](../test/playback_presentation_test.dart)
+
 ## Native CENC
 
 On each encrypted episode and its encrypted renditions, configure the media HTTPS `url`, ciphertext `bytes` and `sha256`, and the publisher’s HTTPS `clearKeyUrl`. Rust reads and deduplicates KIDs from `tenc` and sends a JSON POST with `type` set to `temporary`. The endpoint must return a `keys` array of JWKs with `kty` set to `oct`, using unpadded base64url for `kid` and `k`. [Catalog validation](../rust/src/api/library.rs) · [License exchange](../rust/src/cenc/license.rs)

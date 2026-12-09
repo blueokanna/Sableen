@@ -72,6 +72,7 @@ class Library extends ChangeNotifier {
   final _hydrated = <String, Drama>{};
   final _hydratedAt = <String, int>{};
   Future<void> _seriesWrites = Future.value();
+  bool _seriesWriteQueued = false;
   String catalogId(String id) => _catalogIds[id] ?? id;
   bool isHydratedSeries(String id) => _hydratedSeries.contains(id);
 
@@ -121,6 +122,7 @@ class Library extends ChangeNotifier {
   Future<void> get pendingWrites => _writes;
 
   Future<void> restore() async {
+    await _seriesWrites;
     _online.clear();
     _descriptions = const {};
     _popular = const [];
@@ -364,17 +366,14 @@ class Library extends ChangeNotifier {
       final origins = {...publishers};
       for (final entry in cached) {
         final saved = entry.drama;
-        final existing = current[saved.id];
+        final existingMedia = {
+          for (final episode
+              in current[saved.id]?.episodes ?? const <Episode>[])
+            if (episode.isFullLength || episode.isPreview) episode.id: episode,
+        };
         final episodes = [
           for (final episode in saved.episodes)
-            existing?.episodes
-                    .where(
-                      (item) =>
-                          item.id == episode.id &&
-                          (item.isFullLength || item.isPreview),
-                    )
-                    .firstOrNull ??
-                episode,
+            existingMedia[episode.id] ?? episode,
         ];
         final drama = Drama(
           id: saved.id,
@@ -409,12 +408,18 @@ class Library extends ChangeNotifier {
   }
 
   Future<void> _persistHydrated() {
-    final snapshot = [
-      for (final entry in _hydrated.entries)
-        CachedSeries(drama: entry.value, savedAt: _hydratedAt[entry.key] ?? 0),
-    ];
+    if (_seriesWriteQueued) return _seriesWrites;
+    _seriesWriteQueued = true;
     _seriesWrites = _seriesWrites.then((_) async {
+      _seriesWriteQueued = false;
       try {
+        final snapshot = [
+          for (final entry in _hydrated.entries)
+            CachedSeries(
+              drama: entry.value,
+              savedAt: _hydratedAt[entry.key] ?? 0,
+            ),
+        ];
         await disk.setString(seriesCacheKey, encodeSeriesCache(snapshot));
       } catch (_) {
         // In-memory playback remains available if persistence fails.
