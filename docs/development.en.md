@@ -4,7 +4,7 @@
 
 ## Local builds
 
-CI pins Flutter `3.47.9`, Dart `3.13.7`, Rust `1.99.1` and flutter_rust_bridge `2.13.0`. Release tooling requires Python 3.11 or later. Restore the Flutter and Cargokit dependencies from their lockfiles at the repository root. CI checks release version alignment across Flutter, Rust, the FFI plugin and Apple pods. The application build number comes from `pubspec.yaml`. [Toolchain setup](../.github/actions/setup/action.yml)
+CI pins Flutter `3.47.9`, Dart `3.13.7`, Rust `1.99.1` and flutter_rust_bridge `2.13.0`. The Rust `sableen-ci` tool checks versions, verifies packages, and publishes releases. The existing media maintenance scripts and their tests use Python 3.11 or later. Restore the Flutter and Cargokit dependencies from their lockfiles at the repository root. CI checks release version alignment across Flutter, Rust, the FFI plugin and Apple pods. The application build number comes from `pubspec.yaml`. [Toolchain setup](../.github/actions/setup/action.yml)
 
 ```sh
 flutter pub get --enforce-lockfile
@@ -14,6 +14,7 @@ flutter test --no-pub test
 cargo +1.99.1 fmt --check --manifest-path rust/Cargo.toml
 cargo +1.99.1 clippy --locked --manifest-path rust/Cargo.toml --features web-server --all-targets -- -D warnings
 cargo +1.99.1 test --locked --manifest-path rust/Cargo.toml --features web-server
+cargo +1.99.1 test --locked --manifest-path tool/ci-rs/Cargo.toml --all-features
 python -m unittest discover -s tool/ci -p 'test_*.py'
 ```
 
@@ -31,7 +32,7 @@ Install JDK 17, Android SDK Platform 36, CMake 3.22.1, the project’s NDK and P
 
 ```sh
 flutter build apk --release
-python tool/ci/verify_assets.py build/app/outputs/flutter-apk/app-release.apk
+cargo +1.99.1 run --locked --manifest-path tool/ci-rs/Cargo.toml -- verify-assets build/app/outputs/flutter-apk/app-release.apk
 adb devices -l
 adb install -r build/app/outputs/flutter-apk/app-release.apk
 adb shell am start -W -n com.blue.sableen/.MainActivity
@@ -63,7 +64,7 @@ The anonymous-device check creates a real guest identity and requests one playba
 
 ## Web deployment
 
-The Web distribution contains the Flutter frontend, Rust Wasm and an offline application shell. Serve the app over HTTPS with HTTP byte ranges, `application/wasm`, `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: credentialless`. Streaming requires a Service Worker and origins that support anonymous CORS. Cross-origin downloads also require exposure of the `Content-Range` response header. [Web workflow](../.github/workflows/stable.yml) · [Offline asset staging](../tool/stage_web.py)
+The Web distribution contains the Flutter frontend, Rust Wasm and an offline application shell. Run `sableen-ci stage-web build/web` after building Flutter to generate the service worker and its asset digests. Serve the app over HTTPS with HTTP byte ranges, `application/wasm`, `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: credentialless`. Streaming requires a Service Worker and origins that support anonymous CORS. Cross-origin downloads also require exposure of the `Content-Range` response header. [Web workflow](../.github/workflows/stable.yml) · [Offline asset staging](../tool/ci-rs/src/web.rs)
 
 The local service below provides static assets, live charts and cast credits. It listens on `127.0.0.1:8080` by default, with an override through `SABLEEN_LISTEN`. In production, forward `/api/discovery` and `/api/series/{id}/cast` under the app’s HTTPS origin. The optional `SABLEEN_MEDIA_DIR` points to media cleared for distribution, which the server exposes as read-only MP4 resources with Range support under `/authorized-media/`. [Web server](../rust/src/bin/web.rs)
 
@@ -73,7 +74,7 @@ cargo run --release --locked --manifest-path rust/Cargo.toml --features web-serv
 
 ## Publisher delivery and verification
 
-Set `SABLEEN_PUBLISHER_FEED` to a directly accessible HTTPS feed. Its top-level object contains integer `version` (`1`) and an `episodes` array. Each episode specifies `seriesId`, `episodeId`, a one-based `episodeNumber`, the full cut’s `durationMs`, and a `files` array containing HTTPS `url` and `sha256` pairs. Preserve published order and existing identifiers, and cover the entire published season. Stable release verification requires at least one Full HD rendition per episode and coverage of each cataloged rendition. Prefer H.264 with HTTP 206, anonymous CORS and exposed `Content-Range` for files streamed on the Web. [Feed schema](../tool/publisher_feed.py)
+Set `SABLEEN_PUBLISHER_FEED` to a directly accessible HTTPS feed. Its top-level object contains integer `version` (`1`) and an `episodes` array. Each episode specifies `seriesId`, `episodeId`, a one-based `episodeNumber`, the full cut’s `durationMs`, and a `files` array containing HTTPS `url` and `sha256` pairs. Preserve published order and existing identifiers, and cover the entire published season. Full source audits require at least one Full HD rendition per episode and coverage of each cataloged rendition. Prefer H.264 with HTTP 206, anonymous CORS and exposed `Content-Range` for files streamed on the Web. [Feed schema](../tool/publisher_feed.py)
 
 ```sh
 python tool/publisher_feed.py inventory publisher-inventory.json
@@ -107,4 +108,6 @@ flutter test --no-pub --dart-define=SABLEEN_VERIFY_ALL_FULL_MEDIA=true --name="E
 
 ## Stable releases
 
-Pull requests run verification. A push or manual run on `main` can publish after code quality checks, platform builds and tests, media coverage checks and asset digest verification succeed. Media verification checks full-season coverage, then runs batches of up to 200 episodes against the same feed digest. See `source-plan` and `source-measurements-*` for preflight and batch results. Official Android signing uses `ANDROID_RELEASE_KEYSTORE`, `ANDROID_RELEASE_PASSWORD` and `ANDROID_RELEASE_CERT_SHA256`, with `sableen` as the keystore alias. Stable releases include `SHA256SUMS` and build provenance. [Release workflow](../.github/workflows/stable.yml) · [Release asset verification](../tool/ci/release.py)
+Pull requests run quality checks, platform builds, and smoke tests. A push or manual run on `main` can publish the version in `pubspec.yaml` after those checks, APK signing, and package digest verification pass. Set the repository secrets `ANDROID_RELEASE_KEYSTORE` and `ANDROID_RELEASE_PASSWORD` and the repository variable `ANDROID_RELEASE_CERT_SHA256`. The release key alias is `sableen`. The publisher verifies the uploaded draft assets against `SHA256SUMS` before publishing and attaches build provenance. [Release workflow](../.github/workflows/stable.yml) · [Rust release tooling](../tool/ci-rs/src/release.rs)
+
+Configure `SABLEEN_REQUIRE_FULL_SOURCE_AUDIT=true` or `SABLEEN_PUBLISHER_FEED` in repository variables to require the full publisher audit before publication. It checks season coverage and measures batches of up to 200 episodes against the same feed digest. Failed audits block release. See `source-plan` and `source-measurements-*` for diagnostics. The standard workflow tests the application and bundled media with the CENC fixture. The source audit additionally verifies authorized full-duration media, its renditions, and the corresponding online and offline playback. [Source audit](../tool/ci/check_streams.py)

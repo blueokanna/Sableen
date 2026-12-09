@@ -739,10 +739,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(title.hitTestable());
       await tester.pumpAndSettle();
-      expect(
-        find.text('全 ${unavailable.episodeCount} 集 · 正片 0 集'),
-        findsOneWidget,
-      );
+      expect(find.text('全 ${unavailable.episodeCount} 集'), findsOneWidget);
       expect(find.text('官网观看'), findsNothing);
       final missing = unavailable.publishedIds!.indexWhere(
         (id) => unavailable.episodes.every((e) => e.id != id),

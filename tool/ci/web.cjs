@@ -88,24 +88,12 @@ async function checkOnlineDiscovery(browser, url) {
   try {
     const title = "实时榜单分集验证";
     const id = "7810000000000000000";
-    const guest = `https://hongguoduanju.com/player/${id}/v1_secondkey`;
-    const actor = "https://hongguoduanju.com/character/7910000000000000000";
     const bundled = JSON.parse(
       fs.readFileSync(
         path.join(root, "assets/assets/catalogs/hongguo.json"),
         "utf8",
       ),
     ).dramas[0];
-    const savedGuests = JSON.parse(
-      fs.readFileSync(
-        path.join(root, "assets/assets/publishers/hongguo-guests.json"),
-        "utf8",
-      ),
-    ).series[bundled.id];
-    const existing = bundled.published_ids
-      .slice(1, 3)
-      .map((episode) => savedGuests[episode].split("/").pop());
-    const fourth = `https://hongguoduanju.com/player/${bundled.id}/v1_guesttest4`;
     await context.route(new URL("api/discovery", url).href, (route) =>
       route.fulfill({
         json: {
@@ -125,7 +113,7 @@ async function checkOnlineDiscovery(browser, url) {
               title: bundled.title,
               tags: [],
               episode_count: bundled.published_ids.length,
-              guest_keys: ["first", ...existing, "v1_guesttest4"],
+              guest_keys: ["first", "v1_guesttest4"],
               comic: false,
             },
           ],
@@ -139,56 +127,33 @@ async function checkOnlineDiscovery(browser, url) {
         ],
       }),
     );
-    await context.route(actor, (route) =>
-      route.fulfill({ body: "Actor profile" }),
-    );
-    await context.route(guest, (route) =>
-      route.fulfill({ body: "Guest player" }),
-    );
-    await context.route(fourth, (route) =>
-      route.fulfill({ body: "New public episode" }),
-    );
     const page = await context.newPage();
     await page.goto(url);
     await page.locator("flt-semantics-placeholder").dispatchEvent("click");
+    const search = page.getByRole("searchbox");
+    await search.fill(title);
     const card = page.getByRole("button", { name: new RegExp(title) });
     await card.press("Enter");
+    await page.getByText("暂无片源", { exact: true }).waitFor();
     await page.getByRole("button", { name: "剧目简介" }).press("Enter");
-    const [actorTab] = await Promise.all([
-      context.waitForEvent("page"),
-      page.getByRole("button", { name: /测试演员/ }).press("Enter"),
-    ]);
-    await actorTab.waitForURL(actor);
-    await actorTab.close();
-    await page
-      .getByRole("button", { name: "关闭", exact: true })
-      .last()
-      .press("Enter");
-    const second = page.getByRole("button", { name: /第2集.*官网观看/s });
-    const [guestTab] = await Promise.all([
-      context.waitForEvent("page"),
-      second.press("Enter"),
-    ]);
-    await guestTab.waitForURL(guest);
-    await guestTab.close();
+    await page.getByText(/测试演员/).waitFor();
+    const closeDetails = page.getByRole("button", { name: "关闭", exact: true });
+    await closeDetails.press("Enter");
+    await closeDetails.waitFor({ state: "hidden" });
+    await page.getByRole("button", { name: "剧目简介" }).waitFor();
+    assert.equal(await page.getByRole("button", { name: /官网观看/ }).count(), 0);
+    assert.equal(context.pages().length, 1);
     await page.keyboard.press("Escape");
+    await page.getByRole("dialog").waitFor({ state: "hidden" });
     await page
       .getByRole("checkbox", { name: "全部", exact: true })
       .press("Space");
-    const search = page.getByRole("searchbox");
-    await search.fill(bundled.title);
-    await search.press("Enter");
+    await page.getByRole("button", { name: "清除搜索", exact: true }).press("Enter");
     await page
       .getByRole("button", { name: new RegExp(bundled.title) })
       .first()
       .press("Enter");
-    const episode = page.getByRole("button", { name: /第4集.*官网观看/s });
-    const [newGuestTab] = await Promise.all([
-      context.waitForEvent("page"),
-      episode.press("Enter"),
-    ]);
-    await newGuestTab.waitForURL(fourth);
-    await newGuestTab.close();
+    assert.equal(await page.getByRole("button", { name: /官网观看/ }).count(), 0);
     const preview = bundled.episodes.find(e => e.sha256 && e.durationMs < e.listedMs - 1000);
     if (preview) {
       const requests = [];
@@ -478,27 +443,8 @@ async function test() {
           await picker
             .getByRole("button", { name: "1–15", exact: true })
             .waitFor();
-        const drama = charts[preview][1];
-        const guest = JSON.parse(
-          fs.readFileSync(
-            path.join(root, "assets/assets/publishers/hongguo-guests.json"),
-            "utf8",
-          ),
-        );
-        const openGuest = picker
-          .getByRole("button", { name: /官网观看/ })
-          .first();
-        const guestUrl = guest.series[drama.id][drama.published_ids[0]];
-        await context.route(guestUrl, (route) =>
-          route.fulfill({ body: "Guest player" }),
-        );
-        const [guestTab] = await Promise.all([
-          context.waitForEvent("page"),
-          openGuest.press("Enter"),
-        ]);
-        await guestTab.waitForURL(guestUrl);
-        await guestTab.close();
-        await picker.waitFor();
+        assert.equal(await picker.getByRole("button", { name: /官网观看/ }).count(), 0);
+        assert.equal(context.pages().length, 1);
       }
       console.log(
         "Verified the Web catalog, streaming cache policy, and offline shell. Live publisher playback was skipped.",

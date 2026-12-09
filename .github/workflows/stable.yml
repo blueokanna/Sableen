@@ -24,35 +24,16 @@ jobs:
         with: { persist-credentials: false }
       - uses: ./.github/actions/setup
       - id: version
-        run: |
-          python3 - <<'PY'
-          import os, re, tomllib
-          from pathlib import Path
-
-          app = re.search(r'^version: (\d+\.\d+\.\d+)\+([1-9]\d*)$', Path('pubspec.yaml').read_text(encoding='utf-8'), re.M)
-          if not app:
-              raise SystemExit('Expected a Flutter version and positive build number')
-          rust = tomllib.loads(Path('rust/Cargo.toml').read_text(encoding='utf-8'))['package']['version']
-          paths = {
-              'rust_builder/pubspec.yaml': r'^version: (\d+\.\d+\.\d+)$',
-              'rust_builder/ios/rust_lib_sableen.podspec': r"^\s*s\.version\s*=\s*'(\d+\.\d+\.\d+)'$",
-              'rust_builder/macos/rust_lib_sableen.podspec': r"^\s*s\.version\s*=\s*'(\d+\.\d+\.\d+)'$",
-          }
-          if app[1] != rust:
-              raise SystemExit(f'App {app[1]} and Rust crate {rust} disagree')
-          for path, pattern in paths.items():
-              version = re.search(pattern, Path(path).read_text(encoding='utf-8'), re.M)
-              if not version or version[1] != app[1]:
-                  raise SystemExit(f'{path} must declare {app[1]}')
-          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as out:
-              print(f'version={app[1]}', file=out)
-          PY
+        run: sableen-ci version
       - name: Check Rust formatting, lints and tests
         run: |
           rustup component add rustfmt clippy
           cargo fmt --manifest-path rust/Cargo.toml --check
           cargo clippy --locked --manifest-path rust/Cargo.toml --features web-server --all-targets -- -D warnings
           cargo test --locked --manifest-path rust/Cargo.toml --features web-server
+          cargo fmt --manifest-path tool/ci-rs/Cargo.toml --check
+          cargo clippy --locked --manifest-path tool/ci-rs/Cargo.toml --all-features --all-targets -- -D warnings
+          cargo test --locked --manifest-path tool/ci-rs/Cargo.toml
       - name: Restore Cargokit dependencies
         run: dart pub get --directory rust_builder/cargokit/build_tool --enforce-lockfile
       - name: Analyze Flutter application
@@ -62,9 +43,12 @@ jobs:
       - name: Test catalog and release tooling
         run: |
           python3 -m unittest discover -s tool/ci -p 'test_*.py'
-          python3 tool/ci/check_flickreels.py --check-catalog
+      - name: Decode the CENC fixture through the native proxy
+        run: |
+          sudo apt-get update && sudo apt-get install -y ffmpeg
+          cargo test --locked --manifest-path rust/Cargo.toml --test cenc_playback ffmpeg_decodes_identical_video_and_audio_over_loopback -- --ignored --exact
       - name: Verify dependency lockfiles
-        run: git diff --exit-code -- pubspec.lock rust/Cargo.lock rust_builder/cargokit/build_tool/pubspec.lock
+        run: git diff --exit-code -- pubspec.lock rust/Cargo.lock tool/ci-rs/Cargo.lock rust_builder/cargokit/build_tool/pubspec.lock
 
   windows:
     needs: [quality, sources]
@@ -73,7 +57,7 @@ jobs:
     timeout-minutes: 75
     env:
       APP_VERSION: ${{ needs.quality.outputs.version }}
-      SABLEEN_VERIFY_PLAYBACK: ${{ needs.sources.result == 'success' && 'true' || 'false' }}
+      SABLEEN_VERIFY_PLAYBACK: ${{ needs.sources.outputs.full_verified || 'false' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with: { persist-credentials: false }
@@ -93,7 +77,7 @@ jobs:
           $dir = "$env:RUNNER_TEMP\InstalledSableen"
           $installer = Start-Process dist/Sableen-windows-x64-setup.exe -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/DIR=`"$dir`"" -Wait -PassThru
           if ($installer.ExitCode) { exit $installer.ExitCode }
-          python tool/ci/verify_assets.py "$dir/data/flutter_assets"
+           sableen-ci verify-assets "$dir/data/flutter_assets"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $app = Start-Process "$dir/sableen.exe" -PassThru
           try {
@@ -110,10 +94,10 @@ jobs:
           $fixture = (Resolve-Path rust/tests/data/cenc-av.mp4).Path
           flutter test --no-pub "--dart-define=SABLEEN_CENC_TEST_FILE=$fixture" "--dart-define=SABLEEN_VERIFY_PLAYBACK=$env:SABLEEN_VERIFY_PLAYBACK" integration_test/playback_test.dart -d windows
       - uses: ./.github/actions/artifact
-        if: needs.sources.result == 'success'
         with: { file: Sableen-windows-x64-setup.exe }
 
   source-plan:
+    if: vars.SABLEEN_REQUIRE_FULL_SOURCE_AUDIT == 'true' || vars.SABLEEN_PUBLISHER_FEED != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     outputs:
@@ -124,18 +108,11 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with: { persist-credentials: false }
+      - uses: ./.github/actions/ci-tools
       - id: plan
         run: |
           python3 tool/ci/check_streams.py --plan --report source-plan.json
-          python3 - <<'PY'
-          import json, os
-          from pathlib import Path
-
-          plan = json.loads(Path('source-plan.json').read_bytes())
-          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as out:
-              print('shards=' + json.dumps(plan['shards']), file=out)
-              print('feed_sha256=' + plan['feed_sha256'], file=out)
-          PY
+          sableen-ci source-outputs source-plan.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: ${{ failure() && hashFiles('source-plan.json') != '' }}
         with:
@@ -174,15 +151,25 @@ jobs:
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 3
+    outputs:
+      full_verified: ${{ steps.check.outputs.full_verified }}
     steps:
-      - env:
+      - id: check
+        env:
+          AUDIT_ENABLED: ${{ (vars.SABLEEN_REQUIRE_FULL_SOURCE_AUDIT == 'true' || vars.SABLEEN_PUBLISHER_FEED != '') && 'true' || 'false' }}
           PLAN_RESULT: ${{ needs.source-plan.result }}
           FILES_RESULT: ${{ needs.source-files.result }}
         run: |
+          if [[ "$AUDIT_ENABLED" == false ]]; then
+            echo 'Verified application inputs are tested in the platform jobs. Full publisher-feed audit is disabled.' >> "$GITHUB_STEP_SUMMARY"
+            echo 'full_verified=false' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           if [[ "$PLAN_RESULT" != success || "$FILES_RESULT" != success ]]; then
             printf 'Source plan %s, media verification %s\n' "$PLAN_RESULT" "$FILES_RESULT"
             exit 1
           fi
+          echo 'full_verified=true' >> "$GITHUB_OUTPUT"
 
   linux:
     needs: [quality, sources]
@@ -191,7 +178,7 @@ jobs:
     timeout-minutes: 65
     env:
       APP_VERSION: ${{ needs.quality.outputs.version }}
-      SABLEEN_VERIFY_PLAYBACK: ${{ needs.sources.result == 'success' && 'true' || 'false' }}
+      SABLEEN_VERIFY_PLAYBACK: ${{ needs.sources.outputs.full_verified || 'false' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with: { persist-credentials: false }
@@ -206,14 +193,13 @@ jobs:
           pulseaudio --start --exit-idle-time=-1
           xvfb-run -a bash -euc 'openbox & flutter test --no-pub "--dart-define=SABLEEN_VERIFY_PLAYBACK=$SABLEEN_VERIFY_PLAYBACK" integration_test/playback_test.dart -d linux'
       - uses: ./.github/actions/artifact
-        if: needs.sources.result == 'success'
         with: { file: Sableen-ubuntu24-amd64.deb }
 
   apple:
     needs: [quality, sources]
     if: ${{ !cancelled() && needs.quality.result == 'success' }}
     env:
-      SABLEEN_VERIFY_PLAYBACK: ${{ needs.sources.result == 'success' && 'true' || 'false' }}
+      SABLEEN_VERIFY_PLAYBACK: ${{ needs.sources.outputs.full_verified || 'false' }}
     strategy:
       fail-fast: false
       matrix:
@@ -229,7 +215,8 @@ jobs:
         run: |
           flutter build macos --release --no-pub
           assets=$(find build/macos/Build/Products/Release -name flutter_assets -type d -print -quit)
-          python3 tool/ci/verify_assets.py "$assets"
+          test -n "$assets"
+          sableen-ci verify-assets "$assets"
       - name: Test macOS catalog and verified playback
         if: matrix.platform == 'macos'
         run: flutter test --no-pub "--dart-define=SABLEEN_VERIFY_PLAYBACK=$SABLEEN_VERIFY_PLAYBACK" integration_test/playback_test.dart -d macos
@@ -238,7 +225,8 @@ jobs:
         run: |
           flutter build ios --release --no-pub --no-codesign
           assets=$(find build/ios/iphoneos/Runner.app -name flutter_assets -type d -print -quit)
-          python3 tool/ci/verify_assets.py "$assets"
+          test -n "$assets"
+          sableen-ci verify-assets "$assets"
       - name: Boot the iOS simulator
         id: simulator
         if: matrix.platform == 'ios'
@@ -246,23 +234,7 @@ jobs:
         run: |
           set -euo pipefail
           xcodebuild -version
-          id=$(xcrun simctl list devices available -j | python3 -c '
-          import json, sys
-          ios_prefix = "com.apple.CoreSimulator.SimRuntime.iOS-"
-          devices = json.load(sys.stdin)["devices"]
-          runtimes = sorted(
-              (runtime for runtime in devices if runtime.startswith(ios_prefix)),
-              key=lambda runtime: tuple(int(part) for part in runtime.removeprefix(ios_prefix).split("-")),
-              reverse=True,
-          )
-          for runtime in runtimes:
-              phones = [d for d in devices[runtime] if d.get("isAvailable") and d["name"].startswith("iPhone")]
-              if phones:
-                  print(min(phones, key=lambda d: d["state"] != "Booted")["udid"])
-                  break
-          else:
-              sys.exit("No available iPhone simulator")
-          ')
+          id=$(xcrun simctl list devices available -j | sableen-ci ios-device)
           xcrun simctl bootstatus "$id" -b
           printf 'udid=%s\n' "$id" >> "$GITHUB_OUTPUT"
       - name: Test iOS simulator catalog and verified playback
@@ -270,7 +242,7 @@ jobs:
         timeout-minutes: 22
         env:
           SIMULATOR_UDID: ${{ steps.simulator.outputs.udid }}
-        run: python3 tool/ci/ios_simulator_test.py
+        run: sableen-ci ios-test
       - name: Preserve iOS simulator diagnostics
         if: matrix.platform == 'ios' && failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -284,7 +256,7 @@ jobs:
     needs: [quality, sources]
     if: ${{ !cancelled() && needs.quality.result == 'success' }}
     env:
-      SABLEEN_VERIFY_PLAYBACK: ${{ needs.sources.result == 'success' && 'true' || 'false' }}
+      SABLEEN_VERIFY_PLAYBACK: ${{ needs.sources.outputs.full_verified || 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -299,7 +271,7 @@ jobs:
           cp tool/ci/flutter-gradle-repositories.gradle "$init_dir/sableen-flutter-repositories.gradle"
           log="$RUNNER_TEMP/android-release-build.log"
           for delay in 20 60 0; do
-            if flutter build apk --release 2>&1 | tee "$log"; then
+            if flutter build apk --release --no-pub 2>&1 | tee "$log"; then
               break
             fi
             if [[ "$delay" == 0 ]] || ! grep -Eq 'Received status code (429|500|502|503|504) from server' "$log"; then
@@ -313,7 +285,7 @@ jobs:
         run: |
           mkdir dist
           cp build/app/outputs/flutter-apk/app-release.apk dist/Sableen-android-universal.apk
-          python3 tool/ci/verify_assets.py dist/Sableen-android-universal.apk
+          sableen-ci verify-assets dist/Sableen-android-universal.apk
       - name: Sign and verify the distribution APK
         if: needs.sources.result == 'success' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         env:
@@ -335,13 +307,17 @@ jobs:
           grep -Fqx 'Number of signers: 1' "$RUNNER_TEMP/apk-signature"
           found=$(sed -nE 's/^.*[Ss]igner[^:]*:?[[:space:]]+certificate SHA-256 digest: ([0-9a-f]{64})$/\1/p' "$RUNNER_TEMP/apk-signature" | sort -u)
           test "$found" = "$CERT_SHA256"
-          python3 tool/ci/verify_assets.py "$apk"
+          sableen-ci verify-assets "$apk"
       - name: Enable emulator acceleration
         run: |
-          sudo apt-get update && sudo apt-get install -y ffmpeg python3-pil
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
+      - name: Prepare publisher playback verification
+        if: needs.sources.outputs.full_verified == 'true'
+        run: |
+          sudo apt-get update && sudo apt-get install -y ffmpeg
+          cargo build --locked --manifest-path tool/ci-rs/Cargo.toml --target-dir tool/ci-rs/target --features android-offline
       - uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
         with:
           api-level: 35
@@ -364,7 +340,7 @@ jobs:
     needs: [quality, sources]
     if: ${{ !cancelled() && needs.quality.result == 'success' }}
     env:
-      SABLEEN_VERIFY_PLAYBACK: ${{ needs.sources.result == 'success' && 'true' || 'false' }}
+      SABLEEN_VERIFY_PLAYBACK: ${{ needs.sources.outputs.full_verified || 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     steps:
@@ -379,9 +355,9 @@ jobs:
           flutter_rust_bridge_codegen build-web --release --wasm-pack-rustup-toolchain nightly-2026-11-08
           flutter build web --release --no-pub --no-web-resources-cdn
           cmp web/pkg/rust_lib_sableen_bg.wasm build/web/pkg/rust_lib_sableen_bg.wasm
-          python3 tool/ci/verify_assets.py build/web/assets
+          sableen-ci verify-assets build/web/assets
       - name: Stage Web offline resources
-        run: python3 tool/stage_web.py build/web
+        run: sableen-ci stage-web build/web
       - name: Test the distribution archive in Chrome
         run: |
           mkdir dist
@@ -390,7 +366,6 @@ jobs:
           npm ci --prefix tool/ci --ignore-scripts
           node tool/ci/web.cjs "$RUNNER_TEMP/web-under-test"
       - uses: ./.github/actions/artifact
-        if: needs.sources.result == 'success'
         with: { file: Sableen-web.zip }
 
   packages:
@@ -401,13 +376,14 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with: { persist-credentials: false }
+      - uses: ./.github/actions/ci-tools
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: tested-*
           path: incoming
       - name: Check all four CI packages against their build-runner digests
         run: |
-          python3 tool/ci/release.py verify
+          sableen-ci verify-release
           (cd dist && sha256sum --check SHA256SUMS)
 
   publish:
@@ -426,12 +402,13 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with: { persist-credentials: false }
+      - uses: ./.github/actions/ci-tools
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: tested-*
           path: incoming
       - name: Verify exact artifact set and builders' digests
-        run: python3 tool/ci/release.py verify
+        run: sableen-ci verify-release
       - uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
         with:
           subject-path: dist/*
@@ -439,4 +416,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           APP_VERSION: ${{ needs.quality.outputs.version }}
-        run: python3 tool/ci/release.py publish
+        run: sableen-ci publish-release

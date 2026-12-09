@@ -1,0 +1,96 @@
+use crate::{
+    assets::{files, relative_name},
+    digest,
+};
+use anyhow::{Result, ensure};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use std::{
+    fs::{self, File},
+    io::Write,
+    path::Path,
+};
+
+const MARKER: &str = r#"<meta name="sableen-offline-worker" content="sableen-offline.js">"#;
+
+fn write(root: &Path, name: &str, contents: &str) -> Result<()> {
+    let mut temp = tempfile::NamedTempFile::new_in(root)?;
+    temp.write_all(contents.as_bytes())?;
+    temp.persist(root.join(name))?;
+    Ok(())
+}
+
+pub fn stage(root: &Path) -> Result<()> {
+    let index = fs::read_to_string(root.join("index.html"))?;
+    let html = if index.contains(MARKER) {
+        index
+    } else {
+        ensure!(
+            index.contains("</head>"),
+            "Web entry point has no HTML head"
+        );
+        index.replacen("</head>", &format!("{MARKER}\n</head>"), 1)
+    };
+    let mut assets = Vec::new();
+    for file in files(root)? {
+        let relative = relative_name(root, &file)?;
+        let name = relative.rsplit('/').next().unwrap_or_default();
+        if name.starts_with('.') || name.ends_with(".symbols") || name.ends_with(".mp4") {
+            continue;
+        }
+        let included = match relative.split_once('/') {
+            Some(("canvaskit", _)) => matches!(name, "canvaskit.js" | "canvaskit.wasm"),
+            Some((folder, _)) => matches!(folder, "assets" | "icons" | "pkg"),
+            None => matches!(
+                name,
+                "index.html"
+                    | "flutter_bootstrap.js"
+                    | "sableen-stream.js"
+                    | "main.dart.js"
+                    | "favicon.png"
+                    | "manifest.json"
+            ),
+        };
+        if included {
+            let hash = if relative == "index.html" {
+                digest(html.as_bytes())?
+            } else {
+                digest(File::open(file)?)?
+            };
+            assets.push((relative, format!("sha256-{}", STANDARD.encode(hash))));
+        }
+    }
+    assets.sort_unstable();
+    let worker = include_str!("../../offline_worker.js")
+        .replace("__SABLEEN_ASSETS__", &serde_json::to_string(&assets)?);
+    let version = hex::encode(digest(worker.as_bytes())?);
+    write(
+        root,
+        "sableen-offline.js",
+        &worker.replace("__SABLEEN_VERSION__", &version),
+    )?;
+    write(root, "index.html", &html)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn staging_is_repeatable_and_hashes_the_final_entry_point() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        fs::write(root.join("index.html"), "<head></head>")?;
+        fs::create_dir(root.join("assets"))?;
+        fs::write(root.join("assets/show.mp4"), "media")?;
+        fs::write(root.join("assets/catalog.json"), "{}")?;
+        stage(root)?;
+        let first = fs::read_to_string(root.join("sableen-offline.js"))?;
+        let html = fs::read(root.join("index.html"))?;
+        assert!(first.contains(&format!("sha256-{}", STANDARD.encode(digest(&*html)?))));
+        assert!(first.contains("assets/catalog.json"));
+        assert!(!first.contains("assets/show.mp4"));
+        stage(root)?;
+        assert_eq!(fs::read_to_string(root.join("sableen-offline.js"))?, first);
+        Ok(())
+    }
+}

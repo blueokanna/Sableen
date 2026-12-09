@@ -1,0 +1,29 @@
+[package]
+name = "sableen-ci"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[features]
+android-offline = ["dep:image", "dep:rust_lib_sableen"]
+
+[dependencies]
+anyhow = "1"
+base64 = "0.23.1"
+hex = "0.4"
+image = { version = "0.25", default-features = false, features = [
+    "png",
+], optional = true }
+regex-lite = "0.1"
+roxmltree = "0.21"
+rust_lib_sableen = { path = "../../rust", optional = true }
+serde_json = "1"
+sha2 = "0.11"
+tempfile = "3"
+toml = "1"
+url = "2"
+wait-timeout = "0.2"
+zip = { version = "9.9", default-features = false, features = ["deflate"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

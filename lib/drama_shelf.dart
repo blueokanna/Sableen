@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:material_ui/material_ui.dart';
 
 import 'design.dart';
@@ -79,8 +80,12 @@ class DramaShelf extends StatelessWidget {
                 : null;
             final coverage = onDemand > 0
                 ? [if (count > 0) '正片 $count 集', '按需取流 $onDemand 集'].join(' · ')
-                : online
-                ? context.zh('按需取流', '按需取流')
+                : online && !kIsWeb
+                ? '按需取流'
+                : count == 0
+                ? (preview == null
+                      ? context.zh('暂无片源', '暫無片源')
+                      : context.zh('预览', '預覽'))
                 : total == null
                 ? '正片 $count 集'
                 : '正片 $count / $total 集';
@@ -158,7 +163,7 @@ class DramaShelf extends StatelessWidget {
                   ep != null
                       ? '${ep.title} · $coverage'
                       : preview != null
-                      ? '${(preview.durationMs! / 1000).round()} 秒片段 · $coverage'
+                      ? '${(preview.durationMs! / 1000).round()} 秒片段'
                       : coverage,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,

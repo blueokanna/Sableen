@@ -11,11 +11,19 @@ void main() {
   ];
   final drama = Drama(
     id: '7706110640078736408',
-    title: '搭讪之王',
+    title: '十八岁太奶奶驾到，重整家族荣耀第五季',
     tags: const ['都市'],
     episodeCount: 90,
     publishedIds: [for (final episode in episodes) episode.id],
     episodes: episodes,
+  );
+  final alternative = Drama(
+    id: 'fr-edition',
+    title: drama.title,
+    tags: drama.tags,
+    episodeCount: drama.episodeCount,
+    publishedIds: drama.publishedIds,
+    episodes: drama.episodes,
   );
 
   for (final scale in [1.0, 2.0]) {
@@ -38,8 +46,13 @@ void main() {
           ),
           home: Scaffold(
             body: SizedBox(
-              height: 680,
-              child: EpisodePicker(drama: drama, current: 0),
+              height: 500,
+              child: EpisodePicker(
+                drama: drama,
+                current: 0,
+                descriptionFor: (_) => '剧目简介',
+                editionsFor: (_) => [drama, alternative],
+              ),
             ),
           ),
         ),
@@ -48,6 +61,16 @@ void main() {
       expect(tester.takeException(), isNull);
       expect(find.text('第1集'), findsWidgets);
       expect(find.text('按需取流'), findsWidgets);
+      await tester.tap(find.text('FlickReels 90 集'));
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<ChoiceChip>(
+              find.widgetWithText(ChoiceChip, 'FlickReels 90 集'),
+            )
+            .selected,
+        isTrue,
+      );
 
       await tester.tap(find.byTooltip('复制剧名'));
       await tester.pumpAndSettle();

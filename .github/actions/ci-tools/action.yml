@@ -1,0 +1,10 @@
+name: Build Sableen CI tools
+description: Build the locked Rust tools used for package verification and release
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        rustup toolchain install 1.99.1 --profile minimal
+        cargo +1.99.1 build --locked --manifest-path tool/ci-rs/Cargo.toml --target-dir tool/ci-rs/target
+        printf '%s/tool/ci-rs/target/debug\n' "$GITHUB_WORKSPACE" >> "$GITHUB_PATH"

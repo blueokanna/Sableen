@@ -136,27 +136,62 @@ class _EpisodePickerState extends State<EpisodePicker> {
     final selected = current;
     final description = widget.descriptionFor?.call(season);
     final onDemand = season.onDemandCount;
+    final fullCount = season.fullEpisodes.length;
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final countLabel = [
+      if (season.episodeCount case final count?) '全 $count 集',
+      if (fullCount > 0) '正片 $fullCount 集',
+      if (onDemand > 0) '按需取流 $onDemand 集',
+    ].join(' · ');
     String range(int i) =>
         '${i * pageSize + 1}–${math.min((i + 1) * pageSize, order.length)}';
     return Column(
       mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Padding(
           padding: const EdgeInsetsDirectional.fromSTEB(16, 8, 8, 8),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Expanded(
-                    child: SelectableText(
-                      choosingSeason ? '系列全季' : season.title,
-                      maxLines: 2,
-                      style: Theme.of(context).textTheme.titleMedium,
+              Semantics(
+                header: true,
+                child: Text(
+                  choosingSeason ? '系列全季' : season.title,
+                  style: theme.textTheme.titleLarge,
+                  maxLines: 3,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              if (!choosingSeason && countLabel.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: Semantics(
+                    container: true,
+                    child: Text(
+                      countLabel,
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        color: colors.onSurfaceVariant,
+                      ),
                     ),
                   ),
-                  if (!choosingSeason) ...[
+                ),
+              if (!choosingSeason)
+                Wrap(
+                  spacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    if (order.length > pageSize)
+                      TextButton.icon(
+                        onPressed: () =>
+                            setState(() => choosingGroup = !choosingGroup),
+                        iconAlignment: IconAlignment.end,
+                        icon: Icon(
+                          choosingGroup ? Icons.expand_less : Icons.expand_more,
+                        ),
+                        label: Text(range(group)),
+                      ),
                     if (description != null || widget.castFor != null)
                       IconButton(
                         tooltip: context.zh('剧目简介', '劇目簡介'),
@@ -168,54 +203,31 @@ class _EpisodePickerState extends State<EpisodePicker> {
                       icon: const Icon(Icons.content_copy_rounded),
                       onPressed: _copyTitle,
                     ),
-                    if (order.length > pageSize)
-                      TextButton.icon(
-                        onPressed: () =>
-                            setState(() => choosingGroup = !choosingGroup),
-                        iconAlignment: IconAlignment.end,
-                        icon: Icon(
-                          choosingGroup ? Icons.expand_less : Icons.expand_more,
-                        ),
-                        label: Text(range(group)),
-                      ),
                   ],
-                ],
-              ),
-              if (!choosingSeason)
-                Padding(
-                  padding: const EdgeInsetsDirectional.only(top: 2),
-                  child: Text(
-                    [
-                      if (season.episodeCount case final count?) '全 $count 集',
-                      if (season.fullEpisodes.isNotEmpty)
-                        '正片 ${season.fullEpisodes.length} 集',
-                      if (onDemand > 0) '按需取流 $onDemand 集',
-                    ].join(' · '),
-                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                      color: Theme.of(context).colorScheme.onSurfaceVariant,
-                    ),
-                  ),
                 ),
             ],
           ),
         ),
         if (!choosingSeason && editions.length > 1)
-          SegmentedButton<String>(
-            segments: [
-              for (final e in editions)
-                ButtonSegment(
-                  value: e.id,
-                  label: Text(
-                    '${e == editions.first ? context.zh('红果', '紅果') : 'FlickReels'} ${e.episodeCount} 集',
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Wrap(
+              spacing: 8,
+              children: [
+                for (final edition in editions)
+                  ChoiceChip(
+                    label: Text(
+                      '${edition.id == editions.first.id ? context.zh('红果', '紅果') : 'FlickReels'} ${edition.episodeCount ?? edition.episodes.length} 集',
+                    ),
+                    selected: edition.id == season.id,
+                    onSelected: (_) => setState(() {
+                      season = edition;
+                      group = _currentGroup();
+                      choosingGroup = false;
+                    }),
                   ),
-                ),
-            ],
-            selected: {season.id},
-            onSelectionChanged: (ids) => setState(() {
-              season = editions.firstWhere((e) => e.id == ids.single);
-              group = _currentGroup();
-              choosingGroup = false;
-            }),
+              ],
+            ),
           ),
         if (widget.seasons.length > 1)
           Align(
@@ -286,8 +298,23 @@ class _EpisodePickerState extends State<EpisodePicker> {
                     child: Text(range(i)),
                   ),
                 )
+              : order.isEmpty
+              ? Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 24, 16, 32),
+                  child: Semantics(
+                    container: true,
+                    child: Text(
+                      context.zh('暂无片源', '暫無片源'),
+                      textAlign: TextAlign.center,
+                      style: theme.textTheme.bodyLarge?.copyWith(
+                        color: colors.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                )
               : ListView.builder(
                   key: ValueKey((season.id, group)),
+                  padding: const EdgeInsets.fromLTRB(12, 0, 12, 16),
                   shrinkWrap: true,
                   itemCount: math.min(pageSize, order.length - start),
                   itemBuilder: (context, row) {
@@ -304,6 +331,7 @@ class _EpisodePickerState extends State<EpisodePicker> {
                         !episodes[index].replacesShorterCut(progress) &&
                         !episodes[index].hasLongerHistory(progress);
                     final details = [
+                      if (index == null) context.zh('暂无片源', '暫無片源'),
                       if (preview) '播放片段',
                       if (index != null &&
                           episodes[index].playsHongguoApp &&
@@ -317,6 +345,8 @@ class _EpisodePickerState extends State<EpisodePicker> {
                     return ListTile(
                       enabled: index != null,
                       selected: index != null && index == selected,
+                      selectedTileColor: colors.secondaryContainer,
+                      selectedColor: colors.onSecondaryContainer,
                       leading: Icon(
                         index == null
                             ? Icons.list_alt_outlined
@@ -332,9 +362,6 @@ class _EpisodePickerState extends State<EpisodePicker> {
                       subtitle: details.isEmpty
                           ? null
                           : Text(details.join(' · ')),
-                      trailing: index == null
-                          ? Text(context.zh('暂无片源', '暫無片源'))
-                          : null,
                       onTap: index == null
                           ? null
                           : () => Navigator.pop(context, (

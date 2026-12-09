@@ -24,5 +24,5 @@ EOF
 mkdir -p dist
 dpkg-deb --build --root-owner-group "$root" dist/Sableen-ubuntu24-amd64.deb
 sudo apt-get install -y ./dist/Sableen-ubuntu24-amd64.deb
-python3 tool/ci/verify_assets.py /opt/sableen/data/flutter_assets
+sableen-ci verify-assets /opt/sableen/data/flutter_assets
 xvfb-run -a bash -euc 'sableen & pid=$!; trap "kill $pid" EXIT; timeout 60 xdotool search --sync --onlyvisible --pid "$pid" >/dev/null; kill -0 "$pid"'

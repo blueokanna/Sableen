@@ -328,6 +328,15 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       onChanged: (s) => setState(() => query = s.trim().toLowerCase()),
       onSubmitted: _submitSearch,
       trailing: [
+        if (query.isNotEmpty)
+          IconButton(
+            tooltip: context.zh('清除搜索', '清除搜尋'),
+            icon: const Icon(Icons.close_rounded),
+            onPressed: () {
+              search.clear();
+              setState(() => query = '');
+            },
+          ),
         IconButton(
           tooltip: context.zh('最近搜索', '最近搜尋'),
           icon: const Icon(Icons.manage_search_rounded),

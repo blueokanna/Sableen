@@ -11,8 +11,9 @@ Future<T?> showPlayerSheet<T>({
     return showModalBottomSheet<T>(
       context: context,
       useSafeArea: true,
+      scrollControlDisabledMaxHeightRatio: sidePanel ? .75 : 9 / 16,
       showDragHandle: true,
-      builder: builder,
+      builder: (context) => SafeArea(top: false, child: builder(context)),
     );
   }
   if (wide) {
