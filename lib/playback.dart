@@ -12,12 +12,12 @@ import 'design.dart';
 import 'episode_media.dart';
 import 'episode_picker.dart';
 import 'favorite_button.dart';
-import 'hongguo_guest.dart';
 import 'library.dart';
 import 'offline.dart';
 import 'player_open.dart';
 import 'player_sheet.dart';
 import 'playback_shortcuts.dart';
+import 'playback_stall.dart';
 import 'playback_window.dart';
 import 'src/rust/api/library.dart';
 import 'src/rust/api/media.dart';
@@ -76,6 +76,7 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
   int watched = 0, previous = 0, lastWrite = 0;
   bool opening = true, failed = false, closed = false, completed = false;
   bool mediaOpened = false;
+  bool awaitingNetworkStart = false;
   bool needsStreamingWorker = false;
   bool background = false, seeking = false;
   bool choosingNext = false;
@@ -88,6 +89,8 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
   DanmakuSettings danmaku = const DanmakuSettings();
   ({String url, DateTime requested, Future<String?> address})? prefetch;
   Timer? hideControls;
+  Timer? stallTimer;
+  PlaybackStall stall = PlaybackStall();
   int visibilityChange = 0;
   late final VoidCallback removePipListener;
   late final VoidCallback removeFullscreenListener;
@@ -151,6 +154,7 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
     subscriptions.addAll([
       player.stream.position.listen(_position),
       player.stream.duration.listen((_) {
+        if (player.state.duration > Duration.zero) awaitingNetworkStart = false;
         _resumeWhenReady();
         _update();
       }),
@@ -165,6 +169,7 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
         _update();
       }),
       player.stream.playing.listen((playing) {
+        _watchPlayback();
         _scheduleControls(playing);
         _resetEvidence();
         _cadence();
@@ -184,13 +189,21 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
         _update();
       }),
       player.stream.completed.listen((done) {
-        if (!done || closed || opening || completed || !mediaOpened) return;
+        if (!done ||
+            closed ||
+            opening ||
+            completed ||
+            failed ||
+            !mediaOpened ||
+            awaitingNetworkStart) {
+          return;
+        }
         final duration = player.state.duration.inMilliseconds;
         final position = math.max(
           previous,
           player.state.position.inMilliseconds,
         );
-        if (episode.isFullLength &&
+        if ((episode.isFullLength || episode.playsHongguoApp) &&
             (!_matchesDuration(duration) || position + 1500 < duration)) {
           failed = true;
           _cadence();
@@ -204,7 +217,7 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
         _update();
       }),
       player.stream.error.listen((error) {
-        if (error.isNotEmpty && !closed) {
+        if (error.isNotEmpty && !closed && !awaitingNetworkStart) {
           failed = true;
           _cadence();
           _update();
@@ -216,6 +229,58 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
 
   void _update() {
     if (mounted && !closed) setState(() {});
+  }
+
+  void _watchPlayback() {
+    bool active() =>
+        !closed &&
+        !opening &&
+        mediaOpened &&
+        (player.state.playing || awaitingNetworkStart);
+    if (!active()) {
+      stallTimer?.cancel();
+      stall.suspend();
+      return;
+    }
+    if (stallTimer?.isActive == true) return;
+    void check() {
+      if (!active() ||
+          background ||
+          seeking ||
+          dragging != null ||
+          failed ||
+          completed) {
+        stall.suspend();
+        return;
+      }
+      switch (stall.observe(
+        elapsed.elapsed,
+        player.state.position,
+        player.state.buffer,
+      )) {
+        case StallAction.wait:
+          return;
+        case StallAction.reopen:
+          unawaited(
+            _open(
+              index,
+              file: episode,
+              resumeMs: pendingStart ?? previous,
+              recovering: true,
+            ),
+          );
+        case StallAction.stop:
+          stallTimer?.cancel();
+          awaitingNetworkStart = false;
+          failed = true;
+          unawaited(player.pause());
+          _cadence();
+          _update();
+      }
+    }
+
+    check();
+    stallTimer = Timer.periodic(const Duration(seconds: 1), (_) => check());
   }
 
   void _scheduleControls(bool playing) {
@@ -252,6 +317,7 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
     if (completed || failed) {
       unawaited(_open(index, file: episode));
     } else {
+      if (player.state.playing) awaitingNetworkStart = false;
       unawaited(player.playOrPause());
     }
   }
@@ -316,7 +382,11 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
     final next = drama.nextEpisodeIndex(index);
     if (next == null) return;
     final file = drama.episodes[next];
-    if (!canPrefetchPlayback(file) || prefetch?.url == file.url) return;
+    if (file.needsHongguoAppStream ||
+        !canPrefetchPlayback(file) ||
+        prefetch?.url == file.url) {
+      return;
+    }
     prefetch = (
       url: file.url,
       requested: DateTime.now(),
@@ -331,9 +401,13 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
     Episode? file,
     int? resumeMs,
     bool play = true,
+    bool recovering = false,
   }) async {
     if (closed) return;
     final revision = ++openRevision;
+    stallTimer?.cancel();
+    if (!recovering) stall = PlaybackStall();
+    stall.suspend();
     bool current() => !closed && revision == openRevision;
     if (!opening && !completed) _save();
     final existing = (drama.id, episode.id);
@@ -341,6 +415,7 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
     prefetch = null;
     opening = true;
     mediaOpened = false;
+    awaitingNetworkStart = false;
     needsStreamingWorker = false;
     failed = false;
     completed = false;
@@ -354,20 +429,8 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
     if (existing != (drama.id, episode.id)) {
       danmaku = danmaku.withCues(const []);
     }
-    final stored = widget.library.latest(drama.id, episode.id);
-    final prior =
-        stored != null &&
-            !episode.replacesShorterCut(stored) &&
-            !episode.hasLongerHistory(stored)
-        ? stored
-        : null;
-    previous =
-        resumeMs ?? (prior == null || prior.completed ? 0 : prior.positionMs);
-    // Seeking a new Android emulator surface before its first frame can tear down the decoder.
-    final deferSeek = kIsWeb || _androidEmulator;
-    pendingStart = deferSeek && previous > 0 ? previous : null;
-    watched = prior?.watchedMs ?? 0;
-    timeline.value = previous;
+    pendingStart = null;
+    timeline.value = 0;
     _cadence();
     _update();
     try {
@@ -390,6 +453,20 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
         return;
       }
       localSource = local;
+      final stored = widget.library.latest(drama.id, episode.id);
+      final prior =
+          stored != null &&
+              !episode.replacesShorterCut(stored, localFile: local != null) &&
+              !episode.hasLongerHistory(stored, localFile: local != null)
+          ? stored
+          : null;
+      previous =
+          resumeMs ?? (prior == null || prior.completed ? 0 : prior.positionMs);
+      // The emulator must see a decoded frame before seeking its new surface.
+      final deferSeek = kIsWeb || _androidEmulator;
+      pendingStart = deferSeek && previous > 0 ? previous : null;
+      watched = prior?.watchedMs ?? 0;
+      timeline.value = previous;
       final cenc = await widget.openCenc(episode, local);
       if (!current()) {
         if (cenc != null) await closeCencPlayback(url: cenc);
@@ -410,28 +487,36 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
       if (!current()) return;
       final source = cenc ?? local ?? ready ?? await playbackUrl(episode);
       if (!current()) return;
+      final http =
+          source.startsWith('https://') || source.startsWith('http://');
+      // libmpv can go idle after an HTTP read timeout before emitting any
+      // metadata. Keep the bounded startup watchdog alive in that state.
+      awaitingNetworkStart = !kIsWeb && http && play && !background;
       await openPlayerMedia(
         player,
         Media(
           source,
-          httpHeaders:
-              source.startsWith('https://') || source.startsWith('http://')
-              ? const {'Cache-Control': 'no-store'}
-              : null,
+          httpHeaders: http ? const {'Cache-Control': 'no-store'} : null,
           start: !deferSeek && previous > 0
               ? Duration(milliseconds: previous)
               : null,
         ),
         play: play && !background,
-      );
+      ).timeout(const Duration(seconds: 30));
       if (!current()) return;
       mediaOpened = true;
       if (!closed && background) await player.pause();
     } catch (error) {
       if (!current()) return;
+      awaitingNetworkStart = false;
       final cenc = cencSource;
       cencSource = null;
-      if (cenc != null) await closeCencPlayback(url: cenc);
+      try {
+        await Future.wait([
+          if (cenc != null) closeCencPlayback(url: cenc),
+          player.stop(),
+        ]);
+      } catch (_) {}
       if (!current()) return;
       failed = true;
       needsStreamingWorker = error is StreamingWorkerUnavailable;
@@ -444,6 +529,7 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
     lastTick = 0;
     elapsed.reset();
     elapsed.start();
+    _watchPlayback();
     _resetEvidence();
     _cadence();
     _update();
@@ -455,7 +541,7 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
         seeking ||
         closed ||
         background ||
-        !manual && !episode.isFullLength) {
+        !manual && !episode.isFullLength && !episode.playsHongguoApp) {
       return;
     }
     final next = drama.nextEpisodeIndex(index);
@@ -547,6 +633,7 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
   Future<void> _seek(int target) async {
     if (closed || seeking || opening) return;
     seeking = true;
+    stall.suspend();
     final currentIndex = index;
     target = target.clamp(0, player.state.duration.inMilliseconds);
     timeline.value = target;
@@ -597,6 +684,7 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
   void _position(Duration position) {
     if (closed || opening || seeking || background || !mediaOpened) return;
     final ms = position.inMilliseconds, now = elapsed.elapsedMilliseconds;
+    if (ms > 0) awaitingNetworkStart = false;
     final duration = player.state.duration.inMilliseconds;
     if (episode.isFullLength && duration > 0 && !_matchesDuration(duration)) {
       failed = true;
@@ -649,7 +737,10 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
       return;
     }
     final prior = widget.library.latest(drama.id, episode.id);
-    if (prior != null && episode.hasLongerHistory(prior)) return;
+    if (prior != null &&
+        episode.hasLongerHistory(prior, localFile: localSource != null)) {
+      return;
+    }
     widget.library.record(
       Progress(
         drama: drama.id,
@@ -720,6 +811,7 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
     _resetEvidence();
     _cadence();
     if (background) {
+      awaitingNetworkStart = false;
       await player.pause();
       if (!closed) _save();
     }
@@ -731,6 +823,7 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
     removePipListener();
     removeFullscreenListener();
     hideControls?.cancel();
+    stallTimer?.cancel();
     if (androidVideo) displayChannel.setMethodCallHandler(null);
     _cadence();
     _save();
@@ -895,7 +988,7 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
                       ),
                     ),
                   ),
-                  if (opening || player.state.buffering)
+                  if (!failed && (opening || player.state.buffering))
                     const IgnorePointer(
                       child: Center(child: CircularProgressIndicator()),
                     ),
@@ -920,17 +1013,6 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
                             icon: const Icon(Icons.refresh_rounded),
                             label: Text(context.zh('播放失败，重试', '播放失敗，重試')),
                           ),
-                          if (widget.library.guestPages.episode(
-                                drama.id,
-                                episode.id,
-                              )
-                              case final page?)
-                            FilledButton.tonalIcon(
-                              onPressed: () =>
-                                  openHongguoGuestPage(context, page),
-                              icon: const Icon(Icons.open_in_new_rounded),
-                              label: Text(context.zh('官网观看', '官網觀看')),
-                            ),
                         ],
                       ),
                     ),
@@ -1212,7 +1294,6 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
             seasons: widget.library.seasonsFor(series),
             editionsFor: widget.library.editionsFor,
             history: widget.library.history,
-            guestPages: widget.library.guestPages,
             descriptionFor: widget.library.descriptionFor,
             castFor: widget.library.castFor,
             selectSeasonFirst: selectSeasonFirst,

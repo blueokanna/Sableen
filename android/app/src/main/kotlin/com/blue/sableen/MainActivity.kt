@@ -1,4 +1,4 @@
-package com.example.sableen
+package com.blue.sableen
 
 import io.flutter.embedding.android.FlutterActivity
 import android.app.PictureInPictureParams

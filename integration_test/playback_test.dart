@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
@@ -8,8 +9,11 @@ import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:sableen/design.dart';
 import 'package:sableen/download_queue.dart';
+import 'package:sableen/drama_shelf.dart';
 import 'package:sableen/episode_media.dart';
 import 'package:sableen/home.dart';
+import 'package:sableen/hongguo_playback.dart';
+import 'package:sableen/hongguo_series.dart';
 import 'package:sableen/library.dart';
 import 'package:sableen/offline.dart';
 import 'package:sableen/playback.dart';
@@ -30,6 +34,16 @@ class _TestPreferences extends SharedPreferencesAsync {
     keys.add('$prefix$key');
     return super.setString('$prefix$key', value);
   }
+}
+
+/// Device builds cannot read a host fixture path. Accepting a base64 payload
+/// lets the same test materialize the sample in the app sandbox.
+Future<String> _materializeFixture(String value) async {
+  if (!value.startsWith('base64:')) return value;
+  final directory = await Directory.systemTemp.createTemp('sableen-cenc-');
+  final file = File('${directory.path}/cenc-av.mp4');
+  await file.writeAsBytes(base64Decode(value.substring(7)), flush: true);
+  return file.path;
 }
 
 void main() {
@@ -181,7 +195,8 @@ void main() {
   const cencFixture = String.fromEnvironment('SABLEEN_CENC_TEST_FILE');
   if (cencFixture.isNotEmpty) {
     testWidgets('Native theater decodes CENC through loopback', (tester) async {
-      final size = await File(cencFixture).length();
+      final fixture = await _materializeFixture(cencFixture);
+      final size = await File(fixture).length();
       final sessions = <Uri>[];
       Object? sessionError;
       Episode episode(String id) => Episode(
@@ -213,7 +228,7 @@ void main() {
               try {
                 if (local != null) throw StateError('Unexpected offline media');
                 final url = await openCencPlayback(
-                  source: cencFixture,
+                  source: fixture,
                   size: size,
                   proxyRoute: 'DIRECT',
                   keysJson: '{"101112131415161718191a1b1c1d1e1f":"000102030405060708090a0b0c0d0e0f"}',
@@ -276,6 +291,141 @@ void main() {
         }
         await tester.pump(const Duration(milliseconds: 50));
       }
+      await library.pendingWrites;
+    });
+    testWidgets('Native theater recovers CENC playback after a silent origin', (
+      tester,
+    ) async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      var requests = 0;
+      server.listen((request) {
+        requests++;
+      });
+      final silent = 'http://127.0.0.1:${server.port}/silent.mp4';
+      final fixture = await _materializeFixture(cencFixture);
+      final size = await File(fixture).length();
+      final disk = _TestPreferences();
+      addTearDown(() => disk.clear(allowList: disk.keys));
+      final library = Library(disk);
+      var opens = 0;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Theater(
+            library: library,
+            drama: const Drama(
+              id: 'stall',
+              title: 'CENC',
+              tags: [],
+              episodes: [
+                Episode(
+                  id: '1',
+                  title: 'CENC',
+                  url: 'https://example.org/test.mp4',
+                  durationMs: 1000,
+                  listedMs: 1000,
+                ),
+              ],
+            ),
+            initial: 0,
+            openCenc: (_, _) async {
+              if (++opens == 1) return silent;
+              return openCencPlayback(
+                source: fixture,
+                size: size,
+                proxyRoute: 'DIRECT',
+                keysJson: '{"101112131415161718191a1b1c1d1e1f":"000102030405060708090a0b0c0d0e0f"}',
+              );
+            },
+          ),
+        ),
+      );
+      final player = tester.widget<Video>(find.byType(Video)).controller.player;
+      final deadline = Stopwatch()..start();
+      while (player.state.width != 48 ||
+          player.state.position <= Duration.zero) {
+        if (deadline.elapsed > const Duration(seconds: 45)) {
+          fail(
+            'Silent origin recovery timed out ($requests requests, $opens opens)',
+          );
+        }
+        expect(find.text('播放失败，重试'), findsNothing);
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      expect(requests, greaterThan(0));
+      expect(opens, 2);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+      await library.pendingWrites;
+    }, timeout: const Timeout(Duration(seconds: 60)));
+  }
+  const hongguoEpisode = String.fromEnvironment('SABLEEN_HONGGUO_EPISODE');
+  if (hongguoEpisode.isNotEmpty) {
+    testWidgets('Native theater plays a Hongguo app episode', (tester) async {
+      final disk = _TestPreferences();
+      addTearDown(() => disk.clear(allowList: disk.keys));
+      final library = Library(disk);
+      await library.restore();
+      final drama = library.byId['7706512650816982040']!;
+      final index = drama.episodes.indexWhere((e) => e.id == hongguoEpisode);
+      expect(index, isNonNegative);
+      expect(drama.episodes, hasLength(drama.publishedIds!.length));
+      expect(drama.episodes[index].playsHongguoApp, isTrue);
+      await tester.pumpWidget(
+        MaterialApp(
+          locale: hans,
+          supportedLocales: const [hans, hant],
+          localizationsDelegates: GlobalMaterialLocalizations.delegates,
+          home: Theater(library: library, drama: drama, initial: index),
+        ),
+      );
+      final player = tester.widget<Video>(find.byType(Video)).controller.player;
+      final deadline = Stopwatch()..start();
+      while (player.state.width == null ||
+          player.state.position.inMilliseconds == 0) {
+        if (find.textContaining('播放失败').evaluate().isNotEmpty) {
+          fail('Hongguo playback reported an error');
+        }
+        if (deadline.elapsed > const Duration(seconds: 90)) {
+          fail(
+            'Hongguo decoded ${player.state.width}×${player.state.height} at '
+            '${player.state.position} of ${player.state.duration}, '
+            '${player.state.playlist.medias.length} tracks',
+          );
+        }
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      final uri = Uri.parse(player.state.playlist.medias.single.uri);
+      expect(uri.scheme, 'http');
+      expect(uri.host, '127.0.0.1');
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+      await library.pendingWrites;
+    }, timeout: Timeout.none);
+  }
+  const hongguoSeries = String.fromEnvironment('SABLEEN_HONGGUO_SERIES');
+  if (hongguoSeries.isNotEmpty) {
+    test('Anonymous app series exposes its complete episode list', () async {
+      final disk = _TestPreferences();
+      addTearDown(() => disk.clear(allowList: disk.keys));
+      final library = Library(disk);
+      await library.restore();
+      final listed = library.byId[hongguoSeries]!;
+      final hydrated = await hydrateHongguoSeries(listed);
+      expect(hydrated.episodeCount, greaterThan(3));
+      expect(hydrated.publishedIds, hasLength(hydrated.episodeCount));
+      expect(hydrated.episodes, isNotEmpty);
+      expect(
+        hydrated.publishedIds!.every(RegExp(r'^\d{4,30}$').hasMatch),
+        isTrue,
+      );
+      expect(
+        hydrated.episodes.every(
+          (e) => e.needsHongguoAppStream || e.isFullLength,
+        ),
+        isTrue,
+      );
+      await resetHongguoProfile();
       await library.pendingWrites;
     });
   }
@@ -557,7 +707,7 @@ void main() {
       final library = Library(disk);
       await library.restore();
       final unavailable = library.dramas
-          .where((d) => library.guestEdition(d).fullEpisodes.isEmpty)
+          .where((d) => library.guestEdition(d).startingIndex() == null)
           .firstOrNull;
       await tester.pumpWidget(
         MaterialApp(
@@ -570,33 +720,39 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byType(Home), findsOneWidget);
       expect(library.publishers.values.toSet(), Publisher.values.toSet());
-      if (unavailable == null) return;
+      if (unavailable == null) {
+        markTestSkipped('Every bundled title has a native playback entry');
+        return;
+      }
       await tester.tap(find.widgetWithText(ChoiceChip, '全部'));
       await tester.pumpAndSettle();
-      final title = find.text(unavailable.title);
-      await tester.scrollUntilVisible(
-        title,
-        280,
-        scrollable: find.byType(Scrollable).first,
+      await tester.enterText(
+        find.byType(EditableText).first,
+        unavailable.title,
       );
-      await tester.tap(title);
+      await tester.pumpAndSettle();
+      final title = find.descendant(
+        of: find.byType(DramaShelf),
+        matching: find.text(unavailable.title),
+      );
+      await Scrollable.ensureVisible(tester.element(title), alignment: .35);
+      await tester.pumpAndSettle();
+      await tester.tap(title.hitTestable());
       await tester.pumpAndSettle();
       expect(
         find.text('全 ${unavailable.episodeCount} 集 · 正片 0 集'),
         findsOneWidget,
       );
-      expect(find.text('官网观看'), findsWidgets);
+      expect(find.text('官网观看'), findsNothing);
       final missing = unavailable.publishedIds!.indexWhere(
-        (id) =>
-            unavailable.episodes.every((e) => e.id != id) &&
-            library.guestPages.episode(unavailable.id, id) == null,
+        (id) => unavailable.episodes.every((e) => e.id != id),
       );
       final tile = tester.widget<ListTile>(
         find.widgetWithText(ListTile, '第${missing + 1}集'),
       );
       expect(tile.enabled, isFalse);
       expect(tile.selected, isFalse);
-      expect(find.text('暂无正片'), findsWidgets);
+      expect(find.text('暂无片源'), findsWidgets);
       expect(find.byType(Theater), findsNothing);
       expect(find.byType(Video), findsNothing);
       expect(library.history, isEmpty);
@@ -802,7 +958,7 @@ void main() {
       expect(tester.widget<ListTile>(lastTile).enabled, last != null);
       if (last == null) {
         expect(
-          find.descendant(of: lastTile, matching: find.text('暂无正片')),
+          find.descendant(of: lastTile, matching: find.text('暂无片源')),
           findsOneWidget,
         );
       }

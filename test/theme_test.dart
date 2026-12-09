@@ -1,0 +1,59 @@
+import 'package:flutter/rendering.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:sableen/design.dart';
+
+void main() {
+  testWidgets('Expressive chips and segmented buttons keep labels readable', (
+    tester,
+  ) async {
+    final theme = theaterTheme(Brightness.light, null, Palette.monet);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: theme,
+        home: Scaffold(
+          body: Column(
+            children: [
+              ChoiceChip(
+                label: const Text('未选中'),
+                selected: false,
+                onSelected: (_) {},
+              ),
+              ChoiceChip(
+                label: const Text('已选中'),
+                selected: true,
+                onSelected: (_) {},
+              ),
+              SegmentedButton<String>(
+                segments: const [
+                  ButtonSegment(value: 'a', label: Text('分段甲')),
+                  ButtonSegment(value: 'b', label: Text('分段乙')),
+                ],
+                selected: const {'a'},
+                onSelectionChanged: (_) {},
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    Color labelColor(String text) {
+      final paragraph = tester.renderObject<RenderParagraph>(find.text(text));
+      final color = paragraph.text.style?.color;
+      expect(color, isNotNull, reason: '$text label has no color');
+      return color!;
+    }
+
+    final surface = theme.colorScheme.surface;
+    for (final text in ['未选中', '已选中', '分段甲', '分段乙']) {
+      final color = labelColor(text);
+      expect(color.a, greaterThan(0.5), reason: '$text label is translucent');
+      expect(
+        (color.computeLuminance() - surface.computeLuminance()).abs(),
+        greaterThan(0.08),
+        reason: '$text label blends into the surface',
+      );
+    }
+  });
+}

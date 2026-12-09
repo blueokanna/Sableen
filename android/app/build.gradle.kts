@@ -11,7 +11,7 @@ val releaseKey = if (signingFile.exists()) Properties().apply {
 } else null
 
 android {
-    namespace = "com.example.sableen"
+    namespace = "com.blue.sableen"
     compileSdk = flutter.compileSdkVersion
     ndkVersion = flutter.ndkVersion
 
@@ -21,7 +21,7 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.example.sableen"
+        applicationId = "com.blue.sableen"
         minSdk = flutter.minSdkVersion
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode

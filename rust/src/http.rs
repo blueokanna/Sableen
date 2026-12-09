@@ -19,16 +19,25 @@ static ROOTS: LazyLock<RootStore> = LazyLock::new(|| {
 });
 
 fn client(proxy: Option<String>, no_proxy: Vec<String>) -> Client {
+    client_with(proxy, no_proxy, MAX_PAGE, Duration::from_secs(5))
+}
+
+fn client_with(
+    proxy: Option<String>,
+    no_proxy: Vec<String>,
+    max_body: usize,
+    read_timeout: Duration,
+) -> Client {
     Client::with_config(ClientConfig {
         tls: Some(TlsSettings {
             roots: ROOTS.clone(),
             ..TlsSettings::default()
         }),
-        connect_timeout: Some(Duration::from_secs(3)),
-        handshake_timeout: Some(Duration::from_secs(4)),
-        read_timeout: Some(Duration::from_secs(5)),
+        connect_timeout: Some(Duration::from_secs(4)),
+        handshake_timeout: Some(Duration::from_secs(5)),
+        read_timeout: Some(read_timeout),
         max_redirects: 0,
-        max_body: MAX_PAGE,
+        max_body,
         user_agent: Some(concat!("Sableen/", env!("CARGO_PKG_VERSION")).into()),
         retry: Some(RetryPolicy {
             attempts: 2,
@@ -49,12 +58,20 @@ pub(crate) fn public_client() -> Client {
 }
 
 pub(crate) fn routed_clients(route: &str) -> impl Iterator<Item = Client> + '_ {
-    route.split(';').map(str::trim).filter_map(|entry| {
+    routed_clients_with(route, MAX_PAGE, Duration::from_secs(5))
+}
+
+pub(crate) fn routed_clients_with(
+    route: &str,
+    max_body: usize,
+    read_timeout: Duration,
+) -> impl Iterator<Item = Client> + '_ {
+    route.split(';').map(str::trim).filter_map(move |entry| {
         let proxy = match entry {
             "DIRECT" => None,
             entry => Some(format!("http://{}", entry.strip_prefix("PROXY ")?)),
         };
-        Some(client(proxy, Vec::new()))
+        Some(client_with(proxy, Vec::new(), max_body, read_timeout))
     })
 }
 

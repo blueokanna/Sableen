@@ -108,6 +108,7 @@ pub(super) struct Movie {
     pub size: usize,
     moov_start: usize,
     moov: Vec<u8>,
+    top_level_pssh: Vec<Atom>,
     keys: Vec<Secret>,
     spans: Vec<Span>,
 }
@@ -174,6 +175,7 @@ impl Movie {
             size,
             moov_start: moov.start,
             moov: metadata,
+            top_level_pssh: root.into_iter().filter(|a| &a.kind == b"pssh").collect(),
             spans: Vec::new(),
             keys: Vec::new(),
         };
@@ -308,6 +310,25 @@ impl Movie {
         } else {
             self.source.read(self.size, start, bytes)?;
         }
+        // A PSSH box can also be a sibling of moov. Keep its size (including
+        // an extended size) intact even if a seek splits the four-byte type.
+        let first = self.top_level_pssh.partition_point(|a| a.end <= start);
+        for atom in self.top_level_pssh[first..]
+            .iter()
+            .take_while(|a| a.start < end)
+        {
+            let kind = atom.start + 4;
+            let lo = start.max(kind);
+            let hi = end.min(kind + 4);
+            if lo < hi {
+                bytes[lo - start..hi - start].copy_from_slice(&b"free"[lo - kind..hi - kind]);
+            }
+            let lo = start.max(atom.body);
+            let hi = end.min(atom.end);
+            if lo < hi {
+                bytes[lo - start..hi - start].fill(0);
+            }
+        }
         let first = self.spans.partition_point(|s| s.file.end <= start);
         for span in self.spans[first..]
             .iter()
@@ -345,9 +366,8 @@ fn index_samples(
     track: usize,
     spans: &mut Vec<Span>,
 ) -> io::Result<()> {
-    let mut sizes = table(one(stbl, b"stsz")?, data)?;
-    let fixed = word(&mut sizes)?;
-    let samples = word(&mut sizes)?;
+    let mut sizes = SampleSizes::open(stbl, data)?;
+    let samples = sizes.count;
     let mut aux = senc.data(data);
     let flags = word(&mut aux)?;
     if !matches!(flags, 0 | 2) || word(&mut aux)? != samples || samples > MAX_SPANS {
@@ -402,7 +422,7 @@ fn index_samples(
             return Err(invalid("invalid samples per chunk"));
         }
         for _ in 0..per_chunk {
-            let length = if fixed == 0 { word(&mut sizes)? } else { fixed };
+            let length = sizes.next().ok_or(invalid("missing sample size"))?;
             let end = pos.checked_add(length).ok_or(invalid("sample extent"))?;
             let m = mdats.partition_point(|m| m.end <= pos);
             if !mdats.get(m).is_some_and(|m| m.start <= pos && end <= m.end) {
@@ -458,4 +478,168 @@ fn index_samples(
         return Err(invalid("unmatched CENC sample tables"));
     }
     Ok(())
+}
+
+/// `stsz` (fixed or per-sample) and `stz2` (4/8/16-bit) sample sizes.
+struct SampleSizes<'a> {
+    fixed: usize,
+    count: usize,
+    field: usize,
+    index: usize,
+    data: &'a [u8],
+}
+
+impl<'a> SampleSizes<'a> {
+    fn open(stbl: &[Atom], data: &'a [u8]) -> io::Result<Self> {
+        let mut tables = stbl.iter().filter(|a| matches!(&a.kind, b"stsz" | b"stz2"));
+        let atom = tables.next().ok_or(invalid("missing sample sizes"))?;
+        if tables.next().is_some() {
+            return Err(invalid("multiple sample size tables"));
+        }
+        let fields = table(*atom, data)?;
+        let (fixed, field, count, samples) = if &atom.kind == b"stsz" {
+            let mut fields = fields;
+            let fixed = word(&mut fields)?;
+            let count = word(&mut fields)?;
+            (fixed, 32, count, fields)
+        } else {
+            // stz2: 24 reserved bits, field_size, sample_count.
+            let header = fields.get(..8).ok_or(invalid("truncated stz2"))?;
+            let field = usize::from(header[3]);
+            let count = u32::from_be_bytes(
+                header[4..8]
+                    .try_into()
+                    .map_err(|_| invalid("truncated stz2"))?,
+            ) as usize;
+            (0, field, count, &fields[8..])
+        };
+        if count > MAX_SPANS || !matches!(field, 4 | 8 | 16 | 32) {
+            return Err(invalid("unsupported sample size table"));
+        }
+        let expected = if fixed == 0 {
+            (count * field).div_ceil(8)
+        } else {
+            0
+        };
+        if samples.len() != expected {
+            return Err(invalid("sample size table length mismatch"));
+        }
+        Ok(Self {
+            fixed,
+            count,
+            field,
+            index: 0,
+            data: samples,
+        })
+    }
+
+    fn next(&mut self) -> Option<usize> {
+        if self.index == self.count {
+            return None;
+        }
+        let value = if self.fixed != 0 {
+            self.fixed
+        } else {
+            match self.field {
+                4 => {
+                    let byte = self.data[self.index / 2];
+                    if self.index.is_multiple_of(2) {
+                        usize::from(byte >> 4)
+                    } else {
+                        usize::from(byte & 15)
+                    }
+                }
+                8 => usize::from(self.data[self.index]),
+                16 => {
+                    let at = self.index * 2;
+                    usize::from(u16::from_be_bytes([self.data[at], self.data[at + 1]]))
+                }
+                32 => {
+                    let at = self.index * 4;
+                    usize::try_from(u32::from_be_bytes([
+                        self.data[at],
+                        self.data[at + 1],
+                        self.data[at + 2],
+                        self.data[at + 3],
+                    ]))
+                    .ok()?
+                }
+                _ => return None,
+            }
+        };
+        self.index += 1;
+        Some(value)
+    }
+
+    fn is_empty(&self) -> bool {
+        self.index == self.count
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn table_atom(kind: [u8; 4], body: &[u8]) -> (Vec<u8>, Atom) {
+        let mut data = [0; 4].to_vec();
+        data.extend_from_slice(body);
+        let atom = Atom {
+            kind,
+            start: 0,
+            body: 0,
+            end: data.len(),
+        };
+        (data, atom)
+    }
+
+    fn sizes(data: &[u8], atom: Atom) -> io::Result<Vec<usize>> {
+        let mut sizes = SampleSizes::open(&[atom], data)?;
+        Ok(std::iter::from_fn(|| sizes.next()).collect())
+    }
+
+    #[test]
+    fn sample_sizes_require_one_complete_table() {
+        let (stsz_fixed, fixed_atom) = table_atom(*b"stsz", &[0, 0, 1, 0, 0, 0, 0, 3]);
+        assert_eq!(sizes(&stsz_fixed, fixed_atom).unwrap(), [256, 256, 256]);
+
+        let mut variable = vec![0, 0, 0, 0, 0, 0, 0, 3];
+        variable.extend_from_slice(&[0, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0]);
+        let (stsz, stsz_atom) = table_atom(*b"stsz", &variable);
+        assert_eq!(sizes(&stsz, stsz_atom).unwrap(), [1, 256, 65536]);
+
+        for (field, payload, expected) in [
+            (4u8, &[0x12, 0x30][..], [1, 2, 3]),
+            (8, &[1, 2, 3], [1, 2, 3]),
+            (16, &[0, 1, 1, 0, 0, 2], [1, 256, 2]),
+            (32, &[0, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0], [1, 256, 65536]),
+        ] {
+            let mut body = vec![0, 0, 0, field, 0, 0, 0, 3];
+            body.extend_from_slice(payload);
+            let (stz2, stz2_atom) = table_atom(*b"stz2", &body);
+            assert_eq!(sizes(&stz2, stz2_atom).unwrap(), expected);
+            assert!(SampleSizes::open(&[stz2_atom, stz2_atom], &stz2).is_err());
+            assert!(
+                SampleSizes::open(
+                    &[Atom {
+                        end: stz2_atom.end - 1,
+                        ..stz2_atom
+                    }],
+                    &stz2
+                )
+                .is_err()
+            );
+            let mut extra = stz2.clone();
+            extra.push(0);
+            assert!(
+                SampleSizes::open(
+                    &[Atom {
+                        end: extra.len(),
+                        ..stz2_atom
+                    }],
+                    &extra
+                )
+                .is_err()
+            );
+        }
+    }
 }

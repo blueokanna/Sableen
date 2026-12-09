@@ -461,4 +461,36 @@ void main() {
       }
     },
   );
+
+  testWidgets('Theater and settings stay usable at 320dp with 2x text', (
+    tester,
+  ) async {
+    final disk = _Disk();
+    final settings = Preferences(disk);
+    final library = Library(disk);
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 720);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: theaterTheme(Brightness.light, null, Palette.monet),
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context)
+              .copyWith(textScaler: TextScaler.linear(2)),
+          child: child!,
+        ),
+        home: Home(library: library, preferences: settings),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+
+    await tester.tap(find.text('设置'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(find.text('剧场布局'), findsOneWidget);
+  });
 }

@@ -295,8 +295,8 @@ def main(check_offline=False, catalog_only=False):
                     raise RuntimeError("Emulator still has a default network")
                 time.sleep(0.5)
             for label, title, aspect, frames, minimum in downloaded:
-                shell("am", "force-stop", "com.example.sableen")
-                shell("am", "start", "-W", "-n", "com.example.sableen/.MainActivity")
+                shell("am", "force-stop", "com.blue.sableen")
+                shell("am", "start", "-W", "-n", "com.blue.sableen/.MainActivity")
                 tap(wait_for_node(lambda text: label in text, 30))
                 tap(wait_for_node(lambda text: title in text, 30))
                 observe_video(aspect, frames, minimum_seconds=minimum)

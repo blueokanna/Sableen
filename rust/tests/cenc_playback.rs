@@ -52,6 +52,18 @@ fn decrypts_both_tracks_and_serves_seek_ranges() {
     assert!(head.body.collect().unwrap().is_empty());
     let full = client.get(url).unwrap().bytes().unwrap();
     assert_eq!(full.len(), INPUT.len());
+    for (range, expected) in [
+        ("BYTES=-16", &full[full.len() - 16..]),
+        ("bytes=12-999999999999999999999", &full[12..]),
+    ] {
+        let response = client
+            .request(url, Method::GET)
+            .header("range", range)
+            .send()
+            .unwrap();
+        assert_eq!(response.status.as_u16(), 206);
+        assert_eq!(response.bytes().unwrap().as_slice(), expected);
+    }
     for kind in [b"sinf", b"encv", b"enca", b"senc", b"saio", b"saiz"] {
         assert!(INPUT.windows(4).any(|v| v == kind));
         assert!(!full.windows(4).any(|v| v == kind));
@@ -112,8 +124,9 @@ fn decrypts_both_tracks_and_serves_seek_ranges() {
 #[test]
 #[ignore = "requires the FFmpeg executable on PATH"]
 fn ffmpeg_decodes_identical_video_and_audio_over_loopback() {
+    let ffmpeg = std::env::var_os("SABLEEN_FFMPEG").unwrap_or_else(|| "ffmpeg".into());
     let streamhash = |args: &[&str]| {
-        let output = Command::new("ffmpeg")
+        let output = Command::new(&ffmpeg)
             .args(["-nostdin", "-loglevel", "error", "-xerror"])
             .args(args)
             .args([

@@ -122,6 +122,9 @@ fn post(url: &str, route: &str, ids: &[KeyId]) -> io::Result<KeySet> {
         };
         let status = response.status.as_u16();
         if status != 200 {
+            if matches!(status, 429 | 500..=599) {
+                continue;
+            }
             return Err(io::Error::other(format!("publisher license HTTP {status}")));
         }
         let body = response

@@ -8,7 +8,7 @@ import 'design.dart';
 import 'drama_shelf.dart';
 import 'episode_media.dart';
 import 'episode_picker.dart';
-import 'hongguo_guest.dart';
+import 'hongguo_series.dart';
 import 'library.dart';
 import 'offline.dart';
 import 'playback.dart';
@@ -167,13 +167,50 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     if (enteringTheater) return;
     enteringTheater = true;
     try {
-      if (library.isOnlineTitle(drama.id) &&
-          !library.guestPages.hasEpisodes(drama.id)) {
-        await openHongguoGuestPage(
-          context,
-          Uri.https('hongguoduanju.com', '/detail', {'series_id': drama.id}),
+      if (!kIsWeb &&
+          RegExp(r'^\d{4,30}$').hasMatch(drama.id) &&
+          library.catalogId(drama.id) == drama.id &&
+          drama.fullEpisodes.isEmpty &&
+          (!library.isHydratedSeries(drama.id) ||
+              library.shouldRefreshSeries(drama.id))) {
+        final messenger = ScaffoldMessenger.of(context);
+        messenger.showSnackBar(
+          SnackBar(
+            content: Text(context.zh('正在加载分集…', '正在載入分集…')),
+            duration: const Duration(seconds: 20),
+          ),
         );
-        return;
+        final keep = selected?.id;
+        try {
+          drama = await hydrateHongguoSeries(drama);
+          if (!mounted) return;
+          messenger.hideCurrentSnackBar();
+          library.adopt(drama);
+          selected = keep == null
+              ? null
+              : drama.episodes
+                    .where((episode) => episode.id == keep)
+                    .firstOrNull;
+        } catch (_) {
+          if (!mounted) return;
+          messenger.hideCurrentSnackBar();
+          final cached = drama.episodes.any(
+            (episode) => episode.isFullLength || episode.playsHongguoApp,
+          );
+          if (!cached) {
+            messenger.showSnackBar(
+              SnackBar(
+                content: Text(context.zh('暂时无法加载分集，请稍后重试', '暫時無法載入分集，請稍後重試')),
+              ),
+            );
+            return;
+          }
+          messenger.showSnackBar(
+            SnackBar(
+              content: Text(context.zh('分集刷新失败，使用已缓存版本', '分集重新整理失敗，使用已快取版本')),
+            ),
+          );
+        }
       }
       var episode = drama.startingIndex(
         selectedId: selected?.id,
@@ -189,7 +226,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             seasons: library.seasonsFor(drama),
             editionsFor: library.editionsFor,
             history: library.history,
-            guestPages: library.guestPages,
             descriptionFor: library.descriptionFor,
             castFor: library.castFor,
           ),
@@ -285,7 +321,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     final seen = <String>{};
     final wide = MediaQuery.sizeOf(context).width >= 760;
     final insets = wide ? 36.0 : 16.0;
-    final colors = Theme.of(context).colorScheme;
     final searchField = SearchBar(
       controller: search,
       leading: const Icon(Icons.search_rounded),
@@ -373,15 +408,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                   ),
                 if (!history)
                   IconButton(
-                    tooltip: context.zh('红果官网登录', '紅果官網登入'),
-                    icon: const Icon(Icons.account_circle_outlined),
-                    onPressed: () => openHongguoGuestPage(
-                      context,
-                      Uri.https('hongguoduanju.com', '/'),
-                    ),
-                  ),
-                if (!history)
-                  IconButton(
                     tooltip: widget.preferences.columns == 2
                         ? context.zh('切换为单列', '切換為單列')
                         : context.zh('切换为双列', '切換為雙列'),
@@ -433,24 +459,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                       for (final item in _Filter.values)
                         ChoiceChip(
                           materialTapTargetSize: MaterialTapTargetSize.padded,
-                          shape: const StadiumBorder(),
                           label: Text(labels[item.index]),
                           showCheckmark: false,
-                          side: BorderSide.none,
-                          selectedColor: colors.primary,
-                          backgroundColor: colors.surfaceContainer,
-                          labelStyle: TextStyle(
-                            fontWeight: filter == item
-                                ? FontWeight.w700
-                                : FontWeight.w500,
-                            color: filter == item
-                                ? colors.onPrimary
-                                : colors.onSurface,
-                          ),
-                          padding: const EdgeInsets.symmetric(horizontal: 3),
-                          labelPadding: const EdgeInsets.symmetric(
-                            horizontal: 6,
-                          ),
                           selected: filter == item,
                           onSelected: (_) => _setFilter(item),
                         ),

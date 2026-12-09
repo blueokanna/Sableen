@@ -28,7 +28,10 @@ Future<void> openPlayerMedia(
     // stop clears the libmpv playlist but retains media_kit’s Dart queue.
     native.current = [];
     await native.add(media, synchronized: false);
-    await native.setProperty('playlist-pos', '0');
-    if (play) await native.play(synchronized: false);
+    if (play) {
+      await native.jump(0, synchronized: false);
+    } else {
+      await native.setProperty('playlist-pos', '0');
+    }
   });
 }

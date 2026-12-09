@@ -34,22 +34,32 @@ flutter build apk --release
 python tool/ci/verify_assets.py build/app/outputs/flutter-apk/app-release.apk
 adb devices -l
 adb install -r build/app/outputs/flutter-apk/app-release.apk
-adb shell am start -W -n com.example.sableen/.MainActivity
+adb shell am start -W -n com.blue.sableen/.MainActivity
 ```
 
 ## Native CENC
 
 On each encrypted episode and its encrypted renditions, configure the media HTTPS `url`, ciphertext `bytes` and `sha256`, and the publisher’s HTTPS `clearKeyUrl`. Rust reads and deduplicates KIDs from `tenc` and sends a JSON POST with `type` set to `temporary`. The endpoint must return a `keys` array of JWKs with `kty` set to `oct`, using unpadded base64url for `kid` and `k`. [Catalog validation](../rust/src/api/library.rs) · [License exchange](../rust/src/cenc/license.rs)
 
-The native proxy supports non-fragmented MP4, `cenc` AES-CTR, inline `senc` in `stbl`, 8- or 16-byte IVs, and whole-sample or subsample encryption. It restores the format from `frma` and replaces protection information and the applicable auxiliary tables with equal-length `free` boxes to preserve offsets. The bundled catalog has no publisher Clear Key endpoints configured. [MP4 and byte-range implementation](../rust/src/cenc/)
+The native proxy supports non-fragmented MP4, `cenc` AES-CTR, inline `senc` in `stbl`, 8- or 16-byte IVs, and whole-sample or subsample encryption. It restores the format from `frma` and replaces protection information and the applicable auxiliary tables with equal-length `free` boxes to preserve offsets. [MP4 and byte-range implementation](../rust/src/cenc/)
 
-Rust tests cover the temporary license exchange, range reads and session revocation. The audio and video digest comparison requires `ffmpeg` on `PATH`. The Windows integration test uses a repository fixture and an in-memory test key to verify decoding, episode changes and revocation. [Integration tests](../integration_test/playback_test.dart)
+Hongguo episodes also have an anonymous app path under `rust/src/hongguo`. The first playback generates CDID, OpenUDID, ClientUDID, OAID and a request UUID, then sends a `tt-data`-wrapped registration using the captured `7.3.9.32` envelope. The returned `device_id`, `install_id` and guest cookies are stored under `hongguo.profile.v1`. Playback uses the `7.4.3.32` V5 query order with `X-Khronos`, `X-Helios` and `X-Medusa`; the gzip body is signed before it is sent. Registration and playback describe the same phone but keep the captured version fields for each surface. `spade_a` is unwrapped to an AES-128 content key inside Rust and handed directly to the CENC proxy. The key never crosses FFI into Dart and is never written to disk. Empty playback models and `BaseResp` device-rejection codes trigger at most two fresh anonymous devices. A title without local episode IDs is expanded through the anonymous `video_detail` endpoint, which returns the complete `video_list`; the UI never opens an external web page. The path carries no account token and does not require an app signing service. The proxy accepts only a single muxed MP4; DASH with a separate audio track, HLS and ByteVC2 are rejected explicitly instead of handing silent video to the player.
+
+Some `video_detail` records repeat the full series synopsis in every episode `title`. The parser compares each title with `series_intro` and with the other entries in the same list, keeps genuinely distinct names, and otherwise normalizes the row to `Episode N`. This prevents long prose from overflowing the picker. Hydrated titles, episode IDs, durations and playback URLs are cached in `series.v1.hydrated` (at most 12 series, 4000 episodes each). On a cold start the cache is merged with the bundled and online catalogs before history is validated, so hydrated series and their progress survive a restart. Entries older than 12 hours are refreshed when opened; if that request fails, the cached list remains usable. The cache stores public metadata and playback URLs only; the anonymous device profile remains in `hongguo.profile.v1`.
+
+The module is checked against the reference implementation’s fixed vectors for SM3, field 13, x-helios and x-medusa. The end-to-end check contacts the live service, is ignored by default, and needs an episode ID plus FFmpeg on `PATH`: [anonymous app protocol](../rust/src/hongguo/) · [fixed vectors](../rust/tests/data/hongguo-headers-v5.tsv)
 
 ```powershell
 $fixture = (Resolve-Path rust/tests/data/cenc-av.mp4).Path
 flutter test --no-pub "--dart-define=SABLEEN_CENC_TEST_FILE=$fixture" --name="Native theater decodes CENC" integration_test/playback_test.dart -d windows
+flutter test --no-pub "--dart-define=SABLEEN_HONGGUO_EPISODE=<episode-id>" --name="Native theater plays a Hongguo app episode" integration_test/playback_test.dart -d windows
+
+$env:SABLEEN_HONGGUO_LIVE_EPISODE = '<episode-id>'
+$env:SABLEEN_FFMPEG = (Get-Command ffmpeg).Source
 cargo test --locked --manifest-path rust/Cargo.toml --features web-server -- --include-ignored
 ```
+
+The anonymous-device check creates a real guest identity and requests one playback model. It does not log response bodies or keys. Repeated runs may rotate the device when the service limits it.
 
 ## Web deployment
 

@@ -5,7 +5,6 @@ import 'package:material_ui/material_ui.dart';
 
 import 'design.dart';
 import 'episode_media.dart';
-import 'hongguo_guest.dart';
 import 'src/rust/api/discovery.dart';
 import 'src/rust/api/library.dart';
 
@@ -19,7 +18,6 @@ class EpisodePicker extends StatefulWidget {
     this.seasons = const [],
     this.editionsFor,
     this.history = const [],
-    this.guestPages = const HongguoGuestPages.empty(),
     this.descriptionFor,
     this.castFor,
     this.selectSeasonFirst = false,
@@ -30,7 +28,6 @@ class EpisodePicker extends StatefulWidget {
   final List<Drama> seasons;
   final List<Drama> Function(Drama)? editionsFor;
   final List<Progress> history;
-  final HongguoGuestPages guestPages;
   final String? Function(Drama)? descriptionFor;
   final Future<List<PublicCastMember>> Function(Drama)? castFor;
   final bool selectSeasonFirst;
@@ -108,14 +105,6 @@ class _EpisodePickerState extends State<EpisodePicker> {
                             subtitle: person.role.isEmpty
                                 ? null
                                 : Text(person.role),
-                            trailing: const Icon(Icons.open_in_new_rounded),
-                            onTap: () => openHongguoGuestPage(
-                              context,
-                              Uri.https(
-                                'hongguoduanju.com',
-                                '/character/${person.id}',
-                              ),
-                            ),
                           ),
                       ],
                     );
@@ -146,29 +135,28 @@ class _EpisodePickerState extends State<EpisodePicker> {
     final start = group * pageSize;
     final selected = current;
     final description = widget.descriptionFor?.call(season);
+    final onDemand = season.onDemandCount;
     String range(int i) =>
         '${i * pageSize + 1}–${math.min((i + 1) * pageSize, order.length)}';
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        ListTile(
-          title: SelectableText(
-            choosingSeason ? '系列全季' : season.title,
-            maxLines: 2,
-          ),
-          subtitle: choosingSeason
-              ? null
-              : Text(
-                  [
-                    if (season.episodeCount case final count?) '全 $count 集',
-                    '正片 ${season.fullEpisodes.length} 集',
-                  ].join(' · '),
-                ),
-          trailing: choosingSeason
-              ? null
-              : Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
+        Padding(
+          padding: const EdgeInsetsDirectional.fromSTEB(16, 8, 8, 8),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: SelectableText(
+                      choosingSeason ? '系列全季' : season.title,
+                      maxLines: 2,
+                      style: Theme.of(context).textTheme.titleMedium,
+                    ),
+                  ),
+                  if (!choosingSeason) ...[
                     if (description != null || widget.castFor != null)
                       IconButton(
                         tooltip: context.zh('剧目简介', '劇目簡介'),
@@ -191,7 +179,25 @@ class _EpisodePickerState extends State<EpisodePicker> {
                         label: Text(range(group)),
                       ),
                   ],
+                ],
+              ),
+              if (!choosingSeason)
+                Padding(
+                  padding: const EdgeInsetsDirectional.only(top: 2),
+                  child: Text(
+                    [
+                      if (season.episodeCount case final count?) '全 $count 集',
+                      if (season.fullEpisodes.isNotEmpty)
+                        '正片 ${season.fullEpisodes.length} 集',
+                      if (onDemand > 0) '按需取流 $onDemand 集',
+                    ].join(' · '),
+                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    ),
+                  ),
                 ),
+            ],
+          ),
         ),
         if (!choosingSeason && editions.length > 1)
           SegmentedButton<String>(
@@ -245,7 +251,9 @@ class _EpisodePickerState extends State<EpisodePicker> {
                       ),
                       title: Text('第 ${next.seasonNumber} 季 · ${next.title}'),
                       subtitle: Text(
-                        '正片 ${next.fullEpisodes.length} / ${next.episodeCount ?? next.episodes.length} 集',
+                        next.onDemandCount > 0
+                            ? '全 ${next.episodeCount ?? next.episodes.length} 集 · 按需取流 ${next.onDemandCount} 集'
+                            : '正片 ${next.fullEpisodes.length} / ${next.episodeCount ?? next.episodes.length} 集',
                       ),
                       onTap: () => setState(() {
                         season = next;
@@ -285,8 +293,10 @@ class _EpisodePickerState extends State<EpisodePicker> {
                   itemBuilder: (context, row) {
                     final id = order[start + row];
                     final index = files[id];
-                    final page = widget.guestPages.episode(season.id, id);
-                    final preview = index != null && episodes[index].isPreview;
+                    final preview =
+                        index != null &&
+                        episodes[index].isPreview &&
+                        !episodes[index].playsHongguoApp;
                     final progress = progressById[id];
                     final hasProgress =
                         progress != null &&
@@ -295,20 +305,21 @@ class _EpisodePickerState extends State<EpisodePicker> {
                         !episodes[index].hasLongerHistory(progress);
                     final details = [
                       if (preview) '播放片段',
+                      if (index != null &&
+                          episodes[index].playsHongguoApp &&
+                          !episodes[index].isFullLength)
+                        '按需取流',
                       if (hasProgress)
                         progress.completed
                             ? '已看完'
                             : '${context.zh('续播', '續播')} ${playbackClock(progress.positionMs)}',
                     ];
-                    final official = context.zh('官网观看', '官網觀看');
                     return ListTile(
-                      enabled: index != null || page != null,
+                      enabled: index != null,
                       selected: index != null && index == selected,
                       leading: Icon(
                         index == null
-                            ? page == null
-                                  ? Icons.list_alt_outlined
-                                  : Icons.open_in_new_rounded
+                            ? Icons.list_alt_outlined
                             : index == selected
                             ? Icons.play_arrow_rounded
                             : Icons.play_circle_outline,
@@ -322,23 +333,10 @@ class _EpisodePickerState extends State<EpisodePicker> {
                           ? null
                           : Text(details.join(' · ')),
                       trailing: index == null
-                          ? Text(
-                              page == null
-                                  ? context.zh('暂无正片', '暫無正片')
-                                  : official,
-                            )
-                          : page != null
-                          ? IconButton(
-                              tooltip: official,
-                              icon: const Icon(Icons.open_in_new_rounded),
-                              onPressed: () =>
-                                  openHongguoGuestPage(context, page),
-                            )
+                          ? Text(context.zh('暂无片源', '暫無片源'))
                           : null,
                       onTap: index == null
-                          ? page == null
-                                ? null
-                                : () => openHongguoGuestPage(context, page)
+                          ? null
                           : () => Navigator.pop(context, (
                               season: season,
                               index: index,

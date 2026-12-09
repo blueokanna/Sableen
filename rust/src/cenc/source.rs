@@ -1,4 +1,5 @@
 use crate::{api::library::valid_address, http::routed_clients};
+use courierust::courierust_bytes::Bytes;
 use courierust::courierust_client::Client;
 use courierust::courierust_http::method::Method;
 use std::fs::File;
@@ -8,13 +9,21 @@ use std::sync::Mutex;
 
 pub(super) const BLOCK: usize = 256 * 1024;
 
+struct CachedBlock {
+    start: usize,
+    data: Bytes,
+}
+
+pub(super) struct Remote {
+    client: Client,
+    url: String,
+    etag: Option<String>,
+    blocks: [Mutex<Option<CachedBlock>>; 4],
+}
+
 pub(super) enum Source {
     File(Mutex<File>),
-    Https {
-        client: Client,
-        url: String,
-        etag: Option<String>,
-    },
+    Https(Box<Remote>),
 }
 
 impl Source {
@@ -30,12 +39,13 @@ impl Source {
             return Err(io::Error::other("expected a publisher HTTPS URL"));
         }
         for client in routed_clients(route) {
-            if let Ok((_, etag)) = fetch(&client, &source, size, 0, 1, None) {
-                return Ok(Self::Https {
-                    client,
-                    url: source,
-                    etag,
-                });
+            if let Ok((prefix, etag)) = fetch(&client, &source, size, 0, size.min(4096), None) {
+                let mut remote = Remote::new(client, source, etag);
+                remote.blocks[0] = Mutex::new(Some(CachedBlock {
+                    start: 0,
+                    data: prefix,
+                }));
+                return Ok(Self::Https(Box::new(remote)));
             }
         }
         Err(io::Error::other(
@@ -53,21 +63,57 @@ impl Source {
                 file.seek(SeekFrom::Start(start as u64))?;
                 file.read_exact(buffer)
             }
-            Self::Https { client, url, etag } => {
-                for (i, chunk) in buffer.chunks_mut(BLOCK).enumerate() {
-                    let (data, _) = fetch(
-                        client,
-                        url,
-                        size,
-                        start + i * BLOCK,
-                        chunk.len(),
-                        etag.as_deref(),
-                    )?;
-                    chunk.copy_from_slice(&data);
-                }
-                Ok(())
-            }
+            Self::Https(remote) => remote.read(size, start, buffer),
         }
+    }
+}
+
+impl Remote {
+    fn new(client: Client, url: String, etag: Option<String>) -> Self {
+        Self {
+            client,
+            url,
+            etag,
+            blocks: Default::default(),
+        }
+    }
+
+    fn read(&self, size: usize, mut pos: usize, mut out: &mut [u8]) -> io::Result<()> {
+        while !out.is_empty() {
+            let index = pos / BLOCK;
+            let start = index * BLOCK;
+            let offset = pos - start;
+            let count = out.len().min(BLOCK - offset);
+            let (dest, rest) = out.split_at_mut(count);
+            let mut slot = self.blocks[index % self.blocks.len()]
+                .lock()
+                .map_err(|_| io::Error::other("block lock"))?;
+            if let Some(bytes) = slot
+                .as_ref()
+                .filter(|b| b.start == start)
+                .and_then(|b| b.data.get(offset..offset + count))
+            {
+                dest.copy_from_slice(bytes);
+            } else if let Some(tag) = &self.etag {
+                let (data, _) = fetch(
+                    &self.client,
+                    &self.url,
+                    size,
+                    start,
+                    BLOCK.min(size - start),
+                    Some(tag),
+                )?;
+                dest.copy_from_slice(&data[offset..offset + count]);
+                *slot = Some(CachedBlock { start, data });
+            } else {
+                drop(slot);
+                let (data, _) = fetch(&self.client, &self.url, size, pos, count, None)?;
+                dest.copy_from_slice(&data);
+            }
+            pos += count;
+            out = rest;
+        }
+        Ok(())
     }
 }
 
@@ -78,7 +124,10 @@ fn fetch(
     start: usize,
     len: usize,
     etag: Option<&str>,
-) -> io::Result<(courierust::courierust_bytes::Bytes, Option<String>)> {
+) -> io::Result<(Bytes, Option<String>)> {
+    if len == 0 || start >= size || len > size - start {
+        return Err(io::Error::other("invalid upstream range"));
+    }
     let range = format!("{start}-{}", start + len - 1);
     let mut req = client
         .request(url, Method::GET)
@@ -130,7 +179,14 @@ mod tests {
     #[test]
     fn seeks_over_upstream_ranges_and_checks_the_representation() {
         let sample = include_bytes!("../../tests/data/cenc-av.mp4");
-        let size = sample.len();
+        // Valid version-zero PSSH with an extended size and a 16-byte system ID.
+        let mut input = sample.to_vec();
+        input.extend_from_slice(b"\0\0\0\x01pssh");
+        input.extend_from_slice(&40u64.to_be_bytes());
+        input.extend_from_slice(&[0; 4]);
+        input.extend_from_slice(&[0xaa; 16]);
+        input.extend_from_slice(&[0; 4]);
+        let size = input.len();
         let server = Server::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/test.mp4", server.local_addr().unwrap());
         let reads = Arc::new(AtomicUsize::new(0));
@@ -159,7 +215,7 @@ mod tests {
                     "\"v1\""
                 };
                 reply.headers.insert("etag".into(), tag.into());
-                reply.body = sample[lo as usize..=hi as usize].to_vec().into();
+                reply.body = input[lo as usize..=hi as usize].to_vec().into();
                 reply
             })
             .unwrap();
@@ -177,11 +233,7 @@ mod tests {
             .is_err()
         );
         assert!(fetch(&client, &url, size + 1, 1, 1, tag.as_deref()).is_err());
-        let source = Source::Https {
-            client,
-            url,
-            etag: tag,
-        };
+        let source = Source::Https(Box::new(Remote::new(client, url, tag)));
         let before = reads.load(Ordering::Relaxed);
         let movie = Movie::open(source, size, |_| {
             crate::cenc::license::from_hex(
@@ -191,8 +243,17 @@ mod tests {
         .unwrap();
         assert_eq!(reads.load(Ordering::Relaxed) - before, 1);
         let mut tail = [0; 32];
-        movie.read(size - tail.len(), &mut tail).unwrap();
-        assert_ne!(tail[..], sample[size - tail.len()..]);
+        movie.read(sample.len() - tail.len(), &mut tail).unwrap();
+        assert_ne!(tail[..], sample[sample.len() - tail.len()..]);
+        let mut expected = b"\0\0\0\x01free".to_vec();
+        expected.extend_from_slice(&40u64.to_be_bytes());
+        expected.resize(40, 0);
+        for (i, expected) in expected.into_iter().enumerate() {
+            let mut byte = [0];
+            movie.read(sample.len() + i, &mut byte).unwrap();
+            assert_eq!(byte[0], expected);
+        }
+        assert_eq!(reads.load(Ordering::Relaxed) - before, 1);
         drop(movie);
         server.stop();
         server.join().unwrap();

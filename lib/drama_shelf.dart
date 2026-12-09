@@ -73,12 +73,14 @@ class DramaShelf extends StatelessWidget {
             final ep = start == null ? null : drama.episodes[start];
             final total = drama.episodeCount;
             final count = drama.fullEpisodes.length;
-            final preview = count == 0
+            final onDemand = drama.onDemandCount;
+            final preview = count == 0 && onDemand == 0
                 ? drama.episodes.where((e) => e.isPreview).firstOrNull
                 : null;
-            final coverage =
-                online || count == 0 && library.guestPages.hasEpisodes(drama.id)
-                ? context.zh('官网观看', '官網觀看')
+            final coverage = onDemand > 0
+                ? [if (count > 0) '正片 $count 集', '按需取流 $onDemand 集'].join(' · ')
+                : online
+                ? context.zh('按需取流', '按需取流')
                 : total == null
                 ? '正片 $count 集'
                 : '正片 $count / $total 集';
@@ -216,7 +218,7 @@ class DramaShelf extends StatelessWidget {
                   ? colors.surfaceContainerLowest
                   : Colors.transparent,
               shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(12),
+                borderRadius: BorderRadius.circular(24),
                 side: horizontal
                     ? BorderSide(
                         color: colors.outlineVariant.withValues(alpha: .55),
