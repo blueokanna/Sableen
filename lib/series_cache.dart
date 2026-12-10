@@ -2,76 +2,228 @@ import 'dart:convert';
 
 import 'src/rust/api/library.dart';
 
-/// Earlier installs stored expanded episode lists under this key. Read only
-/// catalog metadata so existing history and favorites still resolve.
+/// Persistent cache for series whose episode list came from the anonymous
+/// Hongguo app API.
+///
+/// Only public metadata and playback URLs are stored. The anonymous device
+/// profile and license material stay in their dedicated stores. Records are
+/// validated on read so a truncated or manually edited preference value can
+/// never crash the library.
 const seriesCacheKey = 'series.v1.hydrated';
+const _version = 1;
+const _maxSeries = 12;
+const _maxEpisodes = 4000;
+const _maxListedIds = 20000;
+const _maxEncodings = 16;
+const _maxEncodedLength = 8 << 20;
 
-List<Drama> decodeSeriesCache(String source) {
-  if (source.length > 8 << 20) throw const FormatException('Oversized cache');
+class CachedSeries {
+  const CachedSeries({required this.drama, required this.savedAt});
+
+  final Drama drama;
+
+  /// Seconds since the Unix epoch, used to keep the most recently opened
+  /// series when the cache is pruned.
+  final int savedAt;
+}
+
+String encodeSeriesCache(Iterable<CachedSeries> series) {
+  final entries = series.toList(growable: false)
+    ..sort((a, b) => b.savedAt.compareTo(a.savedAt));
+  return jsonEncode({
+    'version': _version,
+    'series': [
+      for (final entry in entries.take(_maxSeries))
+        {'savedAt': entry.savedAt, 'drama': _encodeDrama(entry.drama)},
+    ],
+  });
+}
+
+List<CachedSeries> decodeSeriesCache(String source) {
+  if (source.length > _maxEncodedLength) {
+    throw const FormatException('Series cache is too large');
+  }
   final root = jsonDecode(source);
-  if (root is! Map || root['version'] != 1 || root['series'] is! List) {
+  if (root is! Map<String, dynamic>) {
     throw const FormatException('Invalid series cache');
   }
-  final records = root['series'] as List;
-  if (records.length > 12) throw const FormatException('Too many series');
-  final titles = <String, Drama>{};
+  if (root['version'] != _version) {
+    throw const FormatException('Unsupported series cache version');
+  }
+  final records = root['series'];
+  if (records is! List || records.length > _maxSeries) {
+    throw const FormatException('Invalid series cache entries');
+  }
+  final result = <CachedSeries>[];
+  final seen = <String>{};
   for (final record in records) {
     try {
-      if (record is! Map || record['drama'] is! Map) continue;
-      final data = record['drama'] as Map;
-      final episodes = data['episodes'];
-      if (episodes is! List || episodes.isEmpty || episodes.length > 4000) {
-        continue;
+      if (record is! Map<String, dynamic>) {
+        throw const FormatException('Invalid series cache entry');
       }
-      final order =
-          data['publishedIds'] ??
-          [
-            for (final e in episodes)
-              if (e is Map) e['id'],
-          ];
-      final ids = _strings(order, 20000, 96);
-      final id = _text(data['id'], 96);
-      titles.putIfAbsent(
-        id,
-        () => Drama(
-          id: id,
-          title: _text(data['title'], 400),
-          tags: _strings(data['tags'], 32, 64),
-          cover: data['cover'] == null ? null : _text(data['cover'], 4096),
-          seriesGroup: data['seriesGroup'] == null
-              ? null
-              : _text(data['seriesGroup'], 64),
-          seasonNumber: _number(data['seasonNumber']),
-          episodeCount: _number(data['episodeCount']),
-          publishedIds: ids,
-          episodes: const [],
+      // Legacy entries predate savedAt and may contain stale playback URLs.
+      // Keep their episode IDs for history but resolve media from the current
+      // catalog until the title is hydrated again.
+      final legacy = record['savedAt'] == null;
+      final drama = _decodeDrama(record['drama'], legacy: legacy);
+      if (!seen.add(drama.id)) continue;
+      result.add(
+        CachedSeries(
+          drama: drama,
+          savedAt: legacy
+              ? 0
+              : _integer(record['savedAt'], min: 0, max: 1 << 62),
         ),
       );
     } on FormatException {
-      continue;
+      // One bad record must not discard the rest of the cache.
     }
   }
-  return titles.values.toList(growable: false);
+  return result;
 }
 
-String _text(Object? value, int limit) {
-  if (value is! String || value.isEmpty || value.length > limit) {
-    throw const FormatException('Invalid cached text');
+Map<String, dynamic> _encodeDrama(Drama drama) => {
+  'id': drama.id,
+  'title': drama.title,
+  'tags': drama.tags,
+  'cover': drama.cover,
+  'seriesGroup': drama.seriesGroup,
+  'seasonNumber': drama.seasonNumber,
+  'episodeCount': drama.episodeCount,
+  'publishedIds': drama.publishedIds,
+  'episodes': [for (final episode in drama.episodes) _encodeEpisode(episode)],
+};
+
+Map<String, dynamic> _encodeEpisode(Episode episode) => {
+  'id': episode.id,
+  'title': episode.title,
+  'url': episode.url,
+  'clearKeyUrl': episode.clearKeyUrl,
+  'page': episode.page,
+  'bytes': episode.bytes,
+  'sha256': episode.sha256,
+  'mirrors': episode.mirrors,
+  'encodings': [
+    for (final file in episode.encodings ?? const <VideoEncoding>[])
+      {
+        'width': file.width,
+        'height': file.height,
+        'url': file.url,
+        'bytes': file.bytes,
+        'sha256': file.sha256,
+        'clearKeyUrl': file.clearKeyUrl,
+      },
+  ],
+  'durationMs': episode.durationMs,
+  'listedMs': episode.listedMs,
+};
+
+Drama _decodeDrama(Object? source, {required bool legacy}) {
+  if (source is! Map<String, dynamic>) {
+    throw const FormatException('Invalid cached drama');
+  }
+  final episodes = source['episodes'];
+  if (!legacy && (episodes is! List || episodes.length > _maxEpisodes)) {
+    throw const FormatException('Invalid cached episode list');
+  }
+  final published = source['publishedIds'];
+  final ids = published == null
+      ? null
+      : _stringList(published, maxItems: _maxListedIds);
+  final drama = Drama(
+    id: _identifier(source['id']),
+    title: _text(source['title'], max: 400),
+    tags: _stringList(source['tags'], maxItems: 32, maxLength: 64),
+    cover: _optionalText(source['cover'], max: 4096),
+    seriesGroup: _optionalText(source['seriesGroup'], max: 64),
+    seasonNumber: _optionalInteger(source['seasonNumber'], min: 0, max: 10000),
+    episodeCount: _optionalInteger(source['episodeCount'], min: 0, max: 100000),
+    publishedIds: ids,
+    episodes: legacy
+        ? const []
+        : [for (final episode in episodes as List) _decodeEpisode(episode)],
+  );
+  if (drama.title.isEmpty) {
+    throw const FormatException('Incomplete cached drama');
+  }
+  return drama;
+}
+
+Episode _decodeEpisode(Object? source) {
+  if (source is! Map<String, dynamic>) {
+    throw const FormatException('Invalid cached episode');
+  }
+  final encodings = source['encodings'];
+  if (encodings is! List || encodings.length > _maxEncodings) {
+    throw const FormatException('Invalid cached encodings');
+  }
+  final mirrors = source['mirrors'];
+  return Episode(
+    id: _identifier(source['id']),
+    title: _text(source['title'], max: 400),
+    url: _text(source['url'] ?? '', max: 8192),
+    clearKeyUrl: _optionalText(source['clearKeyUrl'], max: 8192),
+    page: _optionalText(source['page'], max: 8192),
+    bytes: _optionalInteger(source['bytes'], min: 0, max: 1 << 50),
+    sha256: _optionalText(source['sha256'], max: 128),
+    mirrors: mirrors == null
+        ? null
+        : _stringList(mirrors, maxItems: 16, maxLength: 8192),
+    encodings: [for (final file in encodings) _decodeEncoding(file)],
+    durationMs: _optionalInteger(source['durationMs'], min: 0, max: 1 << 40),
+    listedMs: _optionalInteger(source['listedMs'], min: 0, max: 1 << 40),
+  );
+}
+
+VideoEncoding _decodeEncoding(Object? source) {
+  if (source is! Map<String, dynamic>) {
+    throw const FormatException('Invalid cached encoding');
+  }
+  return VideoEncoding(
+    width: _integer(source['width'], min: 0, max: 100000),
+    height: _integer(source['height'], min: 0, max: 100000),
+    url: _text(source['url'], max: 8192),
+    bytes: _integer(source['bytes'], min: 0, max: 1 << 50),
+    sha256: _text(source['sha256'], max: 128),
+    clearKeyUrl: _optionalText(source['clearKeyUrl'], max: 8192),
+  );
+}
+
+String _identifier(Object? value) {
+  final id = _text(value, max: 64);
+  if (id.isEmpty || id.codeUnits.any((unit) => unit < 0x20)) {
+    throw const FormatException('Invalid identifier');
+  }
+  return id;
+}
+
+String _text(Object? value, {required int max}) {
+  if (value is! String || value.length > max) {
+    throw const FormatException('Invalid text');
   }
   return value;
 }
 
-List<String> _strings(Object? value, int count, int length) {
-  if (value is! List || value.length > count) {
-    throw const FormatException('Invalid cached list');
-  }
-  return [for (final item in value) _text(item, length)];
-}
+String? _optionalText(Object? value, {required int max}) =>
+    value == null ? null : _text(value, max: max);
 
-int? _number(Object? value) {
-  if (value == null) return null;
-  if (value is! int || value < 0 || value > 100000) {
-    throw const FormatException('Invalid count');
+int _integer(Object? value, {required int min, required int max}) {
+  if (value is! int || value < min || value > max) {
+    throw const FormatException('Invalid integer');
   }
   return value;
+}
+
+int? _optionalInteger(Object? value, {required int min, required int max}) =>
+    value == null ? null : _integer(value, min: min, max: max);
+
+List<String> _stringList(
+  Object? value, {
+  required int maxItems,
+  int maxLength = 4096,
+}) {
+  if (value is! List || value.length > maxItems) {
+    throw const FormatException('Invalid string list');
+  }
+  return [for (final item in value) _text(item, max: maxLength)];
 }

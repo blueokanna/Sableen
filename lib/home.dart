@@ -9,6 +9,7 @@ import 'design.dart';
 import 'drama_shelf.dart';
 import 'episode_media.dart';
 import 'episode_picker.dart';
+import 'hongguo_series.dart';
 import 'library.dart';
 import 'offline.dart';
 import 'playback.dart';
@@ -189,6 +190,51 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     if (enteringTheater) return;
     enteringTheater = true;
     try {
+      if (!kIsWeb &&
+          RegExp(r'^\d{4,30}$').hasMatch(drama.id) &&
+          library.catalogId(drama.id) == drama.id &&
+          drama.fullEpisodes.isEmpty &&
+          (!library.isHydratedSeries(drama.id) ||
+              library.shouldRefreshSeries(drama.id))) {
+        final messenger = ScaffoldMessenger.of(context);
+        messenger.showSnackBar(
+          SnackBar(
+            content: Text(context.zh('正在加载分集…', '正在載入分集…')),
+            duration: const Duration(seconds: 20),
+          ),
+        );
+        final keep = selected?.id;
+        try {
+          drama = await hydrateHongguoSeries(drama);
+          if (!mounted) return;
+          messenger.hideCurrentSnackBar();
+          library.adopt(drama);
+          selected = keep == null
+              ? null
+              : drama.episodes
+                    .where((episode) => episode.id == keep)
+                    .firstOrNull;
+        } catch (_) {
+          if (!mounted) return;
+          messenger.hideCurrentSnackBar();
+          final cached = drama.episodes.any(
+            (episode) => episode.isFullLength || episode.playsHongguoApp,
+          );
+          if (!cached) {
+            messenger.showSnackBar(
+              SnackBar(
+                content: Text(context.zh('暂时无法加载分集，请稍后重试', '暫時無法載入分集，請稍後重試')),
+              ),
+            );
+            return;
+          }
+          messenger.showSnackBar(
+            SnackBar(
+              content: Text(context.zh('分集刷新失败，使用已缓存版本', '分集重新整理失敗，使用已快取版本')),
+            ),
+          );
+        }
+      }
       var episode = drama.startingIndex(
         selectedId: selected?.id,
         last: library.latestPlayable(drama),

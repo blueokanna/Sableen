@@ -65,10 +65,21 @@ On each encrypted episode and its encrypted renditions, configure the media HTTP
 
 The native proxy supports non-fragmented MP4, `cenc` AES-CTR, inline `senc` in `stbl`, 8- or 16-byte IVs, and whole-sample or subsample encryption. It restores the format from `frma` and replaces protection information and the applicable auxiliary tables with equal-length `free` boxes to preserve offsets. [MP4 and byte-range implementation](../rust/src/cenc/)
 
+### Hongguo app playback
+
+When a catalog entry only has a `hongguoduanju.com` page and a preview clip, the native client can complete the episode list and stream episodes on demand through the anonymous device API. On first playback Rust registers an anonymous installation with no account information and stores its `device_id`, `install_id` and guest cookies. Later requests reuse the same identity; empty responses or device rejection rotate the installation. Playback requests use the app's v5 parameter order and signature, then derive a 16-byte content key from `spade_a`. The key remains in Rust memory while the loopback CENC proxy decrypts byte ranges and rewrites the container, so Flutter only sees a `127.0.0.1` URL. [Anonymous device and API](../rust/src/hongguo/) · [Flutter playback bridge](../lib/hongguo_playback.dart)
+
+App episode lists are cached per title for 12 hours, with at most 12 titles retained. Progress, favorites and searches remain local. Web builds omit this path and continue to use publisher HLS or verified MP4 files.
+
 ```powershell
 $fixture = (Resolve-Path rust/tests/data/cenc-av.mp4).Path
 flutter test "--dart-define=SABLEEN_CENC_TEST_FILE=$fixture" --name="Native theater" integration_test/playback_test.dart -d windows
+
+$env:SABLEEN_HONGGUO_LIVE_EPISODE = "7706514645208534041"
+cargo test --manifest-path rust/Cargo.toml hongguo:: -- --ignored --nocapture
 ```
+
+Live anonymous-device and episode-list tests create a temporary installation and do not modify account data. When `SABLEEN_FFMPEG` is set, the playback test also decodes the first three seconds through FFmpeg; otherwise it verifies resolution, key derivation and proxy startup only.
 
 ## Web deployment
 

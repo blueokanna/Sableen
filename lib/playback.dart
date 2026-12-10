@@ -226,7 +226,7 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
           previous,
           player.state.position.inMilliseconds,
         );
-        if (episode.isFullLength &&
+        if ((episode.isFullLength || episode.playsHongguoApp) &&
             (!_matchesDuration(duration) || position + 1500 < duration)) {
           failed = true;
           _cadence();
@@ -486,8 +486,8 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
       final stored = widget.library.latest(drama.id, episode.id);
       final prior =
           stored != null &&
-              !episode.replacesShorterCut(stored) &&
-              !episode.hasLongerHistory(stored)
+              !episode.replacesShorterCut(stored, localFile: local != null) &&
+              !episode.hasLongerHistory(stored, localFile: local != null)
           ? stored
           : null;
       previous =
@@ -604,7 +604,7 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
         seeking ||
         closed ||
         background ||
-        !episode.isFullLength) {
+        (!episode.isFullLength && !episode.playsHongguoApp)) {
       return;
     }
     final next = _adjacentEpisode(1);
@@ -780,7 +780,8 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
       return;
     }
     final prior = widget.library.latest(drama.id, episode.id);
-    if (prior != null && episode.hasLongerHistory(prior)) {
+    if (prior != null &&
+        episode.hasLongerHistory(prior, localFile: localSource != null)) {
       return;
     }
     final position = (completed ? duration : previous).clamp(0, duration);

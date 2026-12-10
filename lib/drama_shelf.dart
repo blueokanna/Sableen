@@ -73,10 +73,13 @@ class DramaShelf extends StatelessWidget {
             final ep = start == null ? null : drama.episodes[start];
             final total = drama.episodeCount;
             final count = drama.fullEpisodes.length;
-            final preview = count == 0
+            final onDemand = drama.onDemandCount;
+            final preview = count == 0 && onDemand == 0
                 ? drama.episodes.where((e) => e.isPreview).firstOrNull
                 : null;
-            final coverage = count == 0
+            final coverage = onDemand > 0
+                ? [if (count > 0) '正片 $count 集', '按需取流 $onDemand 集'].join(' · ')
+                : count == 0
                 ? (preview == null
                       ? context.zh('暂无片源', '暫無片源')
                       : context.zh('预览', '預覽'))

@@ -67,7 +67,7 @@ Local builds use Flutter `3.47.9`, Dart `3.13.7` and Rust `1.99.1`. Windows requ
 
 ## Media and data
 
-Native playback supports publisher HLS, verified media files and publisher Clear Key license endpoints. Temporary keys stay in memory and loopback sessions expire on episode change or exit. [Publisher licenses](docs/development.en.md#native-cenc)
+Native playback supports publisher HLS, verified media files and publisher Clear Key license endpoints. Temporary keys stay in memory and loopback sessions expire on episode change or exit. When a catalog entry only has a Hongguo page or preview, the native client can complete the episode list through the anonymous device API, resolve the stream on demand and derive the content key; decryption and MP4 container rewriting stay in the local proxy. [Publisher licenses](docs/development.en.md#native-cenc) · [Hongguo app playback](docs/development.en.md#hongguo-app-playback)
 
 Web streaming requires a Service Worker controlling the page. The worker preserves byte ranges and fetches media using anonymous CORS and `no-store`. Explicit downloads use the site’s Cache Storage and play from local blobs. Clearing site data removes those copies. Previously downloaded encrypted native media still requires a connection for its temporary license. [Web deployment](docs/development.en.md#web-deployment)
 

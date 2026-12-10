@@ -65,10 +65,21 @@ adb shell am start -W -n com.blue.sableen/.MainActivity
 
 原生代理支持非分片 MP4、`cenc` AES-CTR、`stbl` 内联 `senc`、8 或 16 字节 IV，以及整样本和子样本加密。代理根据 `frma` 恢复编码标识，并以等长 `free` 盒替换保护信息和相应辅助表，保留字节偏移。[MP4 与字节范围实现](../rust/src/cenc/)
 
+### 红果 App 按需播放
+
+剧单只保存 `hongguoduanju.com` 页面和预览片段时，原生客户端可在打开剧目时通过匿名设备接口补全分集并按需取流。Rust 首次播放会注册一个不含账号信息的匿名安装，保存 `device_id`、`install_id` 与访客 Cookie；后续请求复用同一身份，空响应或设备拒绝时轮换安装。播放请求按 App 的 v5 参数顺序签名，随后从 `spade_a` 派生 16 字节内容密钥。密钥只保留在 Rust 内存中，媒体由本地 CENC 代理按 Range 解密并重写容器，Flutter 播放器只看到 `127.0.0.1` 地址。[匿名设备与接口](../rust/src/hongguo/) · [Flutter 播放桥接](../lib/hongguo_playback.dart)
+
+App 分集列表按剧目缓存 12 小时，最多保留 12 部；播放进度、收藏和搜索仍只写入本机。Web 构建不包含该通道，在线播放继续使用片方公开 HLS 或已核验 MP4。
+
 ```powershell
 $fixture = (Resolve-Path rust/tests/data/cenc-av.mp4).Path
 flutter test "--dart-define=SABLEEN_CENC_TEST_FILE=$fixture" --name="Native theater" integration_test/playback_test.dart -d windows
+
+$env:SABLEEN_HONGGUO_LIVE_EPISODE = "7706514645208534041"
+cargo test --manifest-path rust/Cargo.toml hongguo:: -- --ignored --nocapture
 ```
+
+匿名设备注册和分集接口的真实网络测试会临时生成匿名安装，不修改账号数据。若设置 `SABLEEN_FFMPEG`，播放测试还会用 FFmpeg 解码代理输出的前 3 秒；未设置时只验证取址、密钥派生和代理启动。
 
 ## Web 部署
 

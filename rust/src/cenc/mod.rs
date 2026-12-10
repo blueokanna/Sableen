@@ -64,6 +64,24 @@ pub(crate) fn open(source: String, size: u32, key_json: String, route: &str) -> 
     prepare(source, size, route, |_| license::from_hex(&json))
 }
 
+/// Opens a CENC stream with one derived content key. The MP4 must use exactly
+/// one KID; every representation of one episode shares that key.
+pub(crate) fn open_with_key(
+    source: String,
+    size: u32,
+    key: &[u8; 16],
+    route: &str,
+) -> io::Result<String> {
+    prepare(source, size, route, |ids| {
+        if ids.len() != 1 {
+            return Err(io::Error::other("MP4 uses more than one content key"));
+        }
+        let mut keys = HashMap::new();
+        keys.insert(ids[0], zeroize::Zeroizing::new(*key));
+        Ok(keys)
+    })
+}
+
 pub(crate) fn open_licensed(
     source: String,
     size: u32,

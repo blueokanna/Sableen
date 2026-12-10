@@ -67,7 +67,7 @@ Sableen 是独立维护的跨平台短剧与漫剧客户端。Flutter 提供剧�
 
 ## 媒体与数据
 
-原生播放器使用片方 HLS、已核验媒体文件及片方 Clear Key 许可端点。播放加密 MP4 时，临时密钥保存在内存中，切集或退出后撤销本机播放会话。[片方授权播放](docs/development.md#原生-cenc)
+原生播放器使用片方 HLS、已核验媒体文件及片方 Clear Key 许可端点。播放加密 MP4 时，临时密钥保存在内存中，切集或退出后撤销本机播放会话。剧单只有红果页面或预览片段时，原生客户端可用匿名设备接口补全分集，按需解析片源并派生内容密钥；解密和 MP4 容器重写都在本地代理内完成。[片方授权播放](docs/development.md#原生-cenc) · [红果按需播放](docs/development.md#红果-app-按需播放)
 
 Web 在线播放要求当前页面由 Sableen 的 Service Worker 控制。媒体请求保留 Range，使用匿名 CORS 和 `no-store`。显式下载的副本保存于站点 Cache Storage，再通过本地 Blob 播放。清除站点数据会移除副本。已下载的原生加密媒体仍需联网取得临时许可证。[Web 部署](docs/development.md#web-部署)
 

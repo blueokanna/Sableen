@@ -2,6 +2,8 @@ import 'dart:io';
 
 import 'package:native_proxy_resolver/native_proxy_resolver.dart';
 
+import 'episode_media.dart';
+import 'hongguo_playback.dart';
 import 'playback_deadline.dart';
 import 'publisher_stream.dart';
 import 'src/rust/api/library.dart';
@@ -24,9 +26,14 @@ Future<String> systemMediaRoute(Uri uri) async {
 }
 
 bool prefetchableMedia(Episode episode) =>
-    episode.clearKeyUrl == null && isPublisherEpisode(episode);
+    episode.clearKeyUrl == null &&
+    !episode.needsHongguoAppStream &&
+    isPublisherEpisode(episode);
 
 Future<String?> prepareCencPlayback(Episode episode, String? local) async {
+  if (local == null && episode.needsHongguoAppStream) {
+    return openHongguoMedia(episode, route: systemMediaRoute);
+  }
   final license = episode.clearKeyUrl;
   if (license == null) return null;
   final size = episode.bytes;

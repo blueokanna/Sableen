@@ -22,6 +22,101 @@ void main() {
     expect(catalog.startingIndex(selectedId: '2000'), isNull);
   });
 
+  test('Hongguo catalogs expose every published episode to the app player', () {
+    const drama = Drama(
+      id: '100',
+      title: '整季',
+      tags: [],
+      publishedIds: [
+        '7706514645208534041',
+        '7706514815799282713',
+        '7706514786745338905',
+      ],
+      episodeCount: 3,
+      episodes: [
+        Episode(
+          id: '7706514645208534041',
+          title: '第1集 · 10 秒片段',
+          url: 'https://hongguoduanju.com/video/public/v1_test/360p.mp4',
+          page: 'https://hongguoduanju.com/player/100',
+          durationMs: 10000,
+          listedMs: 178000,
+          bytes: 1,
+          sha256: '0000000000000000000000000000000000000000000000000000000000000001',
+        ),
+      ],
+    );
+    final expanded = drama.forPlayback(const {}, supportsCenc: true);
+    expect(expanded.episodes, hasLength(3));
+    expect(expanded.episodes[0].title, '第1集');
+    expect(expanded.episodes[0].playsHongguoApp, isTrue);
+    expect(expanded.episodes[0].needsHongguoAppStream, isTrue);
+    expect(expanded.episodes[1].url, isEmpty);
+    expect(expanded.episodes[1].playsHongguoApp, isTrue);
+    expect(expanded.episodes[1].needsHongguoAppStream, isTrue);
+    const verified = Episode(
+      id: '7706514645208534041',
+      title: '第1集',
+      url: 'https://cdn.example/full.mp4',
+      page: 'https://hongguoduanju.com/player/100',
+      durationMs: 178000,
+      listedMs: 178000,
+      bytes: 1,
+      sha256:
+          '0000000000000000000000000000000000000000000000000000000000000002',
+    );
+    expect(verified.playsHongguoApp, isTrue);
+    expect(verified.needsHongguoAppStream, isFalse);
+    expect(expanded.startingIndex(), 0);
+    expect(expanded.startingIndex(selectedId: '7706514786745338905'), 2);
+    expect(expanded.nextEpisodeIndex(0), 1);
+    expect(expanded.previousEpisodeIndex(2), 1);
+    expect(expanded.fullEpisodes, isEmpty);
+    expect(expanded.onDemandCount, 3);
+    Progress history(int duration) => Progress(
+      drama: drama.id,
+      episode: expanded.episodes.first.id,
+      durationMs: duration,
+      positionMs: duration,
+      watchedMs: duration,
+      completed: true,
+      updated: 1,
+    );
+    final preview = expanded.episodes.first;
+    expect(preview.replacesShorterCut(history(10000)), isTrue);
+    expect(
+      preview.replacesShorterCut(history(10000), localFile: true),
+      isFalse,
+    );
+    expect(preview.hasLongerHistory(history(178000), localFile: true), isTrue);
+    expect(preview.hasLongerHistory(history(178000)), isFalse);
+  });
+
+  test('Hongguo catalogs synthesize every missing episode for the app', () {
+    const drama = Drama(
+      id: '7706110640078736408',
+      title: '只有发布顺序',
+      tags: [],
+      episodeCount: 3,
+      publishedIds: [
+        '7706112726304558105',
+        '7706112723335007257',
+        '7706112299437657113',
+      ],
+      episodes: [],
+    );
+    final expanded = drama.forPlayback(
+      const {},
+      supportsCenc: true,
+      hongguoSeries: true,
+    );
+    expect(expanded.episodes, hasLength(3));
+    expect(expanded.episodes.every((e) => e.url.isEmpty), isTrue);
+    expect(expanded.episodes.every((e) => e.needsHongguoAppStream), isTrue);
+    expect(expanded.onDemandCount, 3);
+    expect(expanded.fullEpisodes, isEmpty);
+  });
+
   testWidgets('The episode picker never opens a browser', (tester) async {
     const drama = Drama(
       id: '100',
@@ -46,7 +141,8 @@ void main() {
         home: Scaffold(body: EpisodePicker(drama: drama)),
       ),
     );
-    expect(find.text('播放片段'), findsOneWidget);
+    expect(find.text('播放片段'), findsNothing);
+    expect(find.textContaining('按需取流 1 集'), findsOneWidget);
     expect(find.byTooltip('官网观看'), findsNothing);
     expect(find.text('官网观看'), findsNothing);
     final second = tester.widget<ListTile>(

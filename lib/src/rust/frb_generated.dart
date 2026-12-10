@@ -4,6 +4,7 @@
 // ignore_for_file: unused_import, unused_element, unnecessary_import, duplicate_ignore, invalid_use_of_internal_member, annotate_overrides, non_constant_identifier_names, curly_braces_in_flow_control_structures, prefer_const_literals_to_create_immutables, unused_field
 
 import 'api/discovery.dart';
+import 'api/hongguo.dart';
 import 'api/library.dart';
 import 'api/media.dart';
 import 'api/theater.dart';
@@ -72,7 +73,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => 1657955226;
+  int get rustContentHash => 913535266;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -93,6 +94,8 @@ abstract class RustLibApi extends BaseApi {
   Future<PublicCharts> crateApiDiscoveryDecodePublicCharts({
     required String json,
   });
+
+  Future<void> crateApiHongguoDiscardHongguoPlayback({required String token});
 
   Future<List<String>> crateApiLibraryDiscoverTitles({
     required List<Candidate> candidates,
@@ -120,6 +123,12 @@ abstract class RustLibApi extends BaseApi {
   });
 
   Future<void> crateApiLibraryInitApp();
+
+  Future<HongguoSeries> crateApiHongguoLoadHongguoSeries({
+    required String profileJson,
+    required String seriesId,
+    required String proxyRoute,
+  });
 
   Future<String> crateApiMediaOpenCencPlayback({
     required String source,
@@ -160,6 +169,17 @@ abstract class RustLibApi extends BaseApi {
     required List<Candidate> candidates,
     required List<Progress> entries,
     required int now,
+  });
+
+  Future<HongguoPlayback> crateApiHongguoResolveHongguoPlayback({
+    required String profileJson,
+    required String episodeId,
+    required String proxyRoute,
+  });
+
+  Future<String> crateApiHongguoStartHongguoPlayback({
+    required String token,
+    required String proxyRoute,
   });
 
   Future<List<Progress>> crateApiLibraryUnpackHistory({
@@ -275,6 +295,37 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  Future<void> crateApiHongguoDiscardHongguoPlayback({required String token}) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(token, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 4,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiHongguoDiscardHongguoPlaybackConstMeta,
+        argValues: [token],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiHongguoDiscardHongguoPlaybackConstMeta =>
+      const TaskConstMeta(
+        debugName: "discard_hongguo_playback",
+        argNames: ["token"],
+      );
+
+  @override
   Future<List<String>> crateApiLibraryDiscoverTitles({
     required List<Candidate> candidates,
     required List<Progress> entries,
@@ -294,7 +345,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 4,
+            funcId: 5,
             port: port_,
           );
         },
@@ -325,7 +376,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 5,
+            funcId: 6,
             port: port_,
           );
         },
@@ -352,7 +403,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 6,
+            funcId: 7,
             port: port_,
           );
         },
@@ -388,7 +439,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 7,
+            funcId: 8,
             port: port_,
           );
         },
@@ -425,7 +476,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 8,
+            funcId: 9,
             port: port_,
           );
         },
@@ -455,7 +506,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 9,
+            funcId: 10,
             port: port_,
           );
         },
@@ -472,6 +523,43 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
 
   TaskConstMeta get kCrateApiLibraryInitAppConstMeta =>
       const TaskConstMeta(debugName: "init_app", argNames: []);
+
+  @override
+  Future<HongguoSeries> crateApiHongguoLoadHongguoSeries({
+    required String profileJson,
+    required String seriesId,
+    required String proxyRoute,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(profileJson, serializer);
+          sse_encode_String(seriesId, serializer);
+          sse_encode_String(proxyRoute, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 11,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_hongguo_series,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiHongguoLoadHongguoSeriesConstMeta,
+        argValues: [profileJson, seriesId, proxyRoute],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiHongguoLoadHongguoSeriesConstMeta =>
+      const TaskConstMeta(
+        debugName: "load_hongguo_series",
+        argNames: ["profileJson", "seriesId", "proxyRoute"],
+      );
 
   @override
   Future<String> crateApiMediaOpenCencPlayback({
@@ -491,7 +579,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 10,
+            funcId: 12,
             port: port_,
           );
         },
@@ -532,7 +620,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 11,
+            funcId: 13,
             port: port_,
           );
         },
@@ -571,7 +659,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 12,
+            funcId: 14,
             port: port_,
           );
         },
@@ -599,7 +687,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 13,
+            funcId: 15,
             port: port_,
           );
         },
@@ -627,7 +715,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 14,
+            funcId: 16,
             port: port_,
           );
         },
@@ -661,7 +749,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 15,
+            funcId: 17,
             port: port_,
           );
         },
@@ -698,7 +786,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 16,
+            funcId: 18,
             port: port_,
           );
         },
@@ -735,7 +823,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 17,
+            funcId: 19,
             port: port_,
           );
         },
@@ -757,6 +845,78 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  Future<HongguoPlayback> crateApiHongguoResolveHongguoPlayback({
+    required String profileJson,
+    required String episodeId,
+    required String proxyRoute,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(profileJson, serializer);
+          sse_encode_String(episodeId, serializer);
+          sse_encode_String(proxyRoute, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 20,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_hongguo_playback,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiHongguoResolveHongguoPlaybackConstMeta,
+        argValues: [profileJson, episodeId, proxyRoute],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiHongguoResolveHongguoPlaybackConstMeta =>
+      const TaskConstMeta(
+        debugName: "resolve_hongguo_playback",
+        argNames: ["profileJson", "episodeId", "proxyRoute"],
+      );
+
+  @override
+  Future<String> crateApiHongguoStartHongguoPlayback({
+    required String token,
+    required String proxyRoute,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(token, serializer);
+          sse_encode_String(proxyRoute, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 21,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_String,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiHongguoStartHongguoPlaybackConstMeta,
+        argValues: [token, proxyRoute],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiHongguoStartHongguoPlaybackConstMeta =>
+      const TaskConstMeta(
+        debugName: "start_hongguo_playback",
+        argNames: ["token", "proxyRoute"],
+      );
+
+  @override
   Future<List<Progress>> crateApiLibraryUnpackHistory({
     required List<int> bytes,
   }) {
@@ -768,7 +928,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 18,
+            funcId: 22,
             port: port_,
           );
         },
@@ -802,7 +962,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 19,
+            funcId: 23,
             port: port_,
           );
         },
@@ -833,7 +993,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 20,
+            funcId: 24,
             port: port_,
           );
         },
@@ -934,6 +1094,52 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  HongguoEpisode dco_decode_hongguo_episode(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 5)
+      throw Exception('unexpected arr length: expect 5 but see ${arr.length}');
+    return HongguoEpisode(
+      id: dco_decode_String(arr[0]),
+      number: dco_decode_u_32(arr[1]),
+      title: dco_decode_String(arr[2]),
+      durationMs: dco_decode_u_32(arr[3]),
+      playable: dco_decode_bool(arr[4]),
+    );
+  }
+
+  @protected
+  HongguoPlayback dco_decode_hongguo_playback(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 6)
+      throw Exception('unexpected arr length: expect 6 but see ${arr.length}');
+    return HongguoPlayback(
+      token: dco_decode_String(arr[0]),
+      profileJson: dco_decode_String(arr[1]),
+      streamUrl: dco_decode_String(arr[2]),
+      bytes: dco_decode_u_32(arr[3]),
+      durationMs: dco_decode_u_32(arr[4]),
+      encrypted: dco_decode_bool(arr[5]),
+    );
+  }
+
+  @protected
+  HongguoSeries dco_decode_hongguo_series(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 5)
+      throw Exception('unexpected arr length: expect 5 but see ${arr.length}');
+    return HongguoSeries(
+      profileJson: dco_decode_String(arr[0]),
+      id: dco_decode_String(arr[1]),
+      title: dco_decode_String(arr[2]),
+      episodeCount: dco_decode_u_32(arr[3]),
+      episodes: dco_decode_list_hongguo_episode(arr[4]),
+    );
+  }
+
+  @protected
   int dco_decode_i_32(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw as int;
@@ -967,6 +1173,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   List<Episode> dco_decode_list_episode(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return (raw as List<dynamic>).map(dco_decode_episode).toList();
+  }
+
+  @protected
+  List<HongguoEpisode> dco_decode_list_hongguo_episode(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>).map(dco_decode_hongguo_episode).toList();
   }
 
   @protected
@@ -1219,6 +1431,59 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  HongguoEpisode sse_decode_hongguo_episode(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_id = sse_decode_String(deserializer);
+    var var_number = sse_decode_u_32(deserializer);
+    var var_title = sse_decode_String(deserializer);
+    var var_durationMs = sse_decode_u_32(deserializer);
+    var var_playable = sse_decode_bool(deserializer);
+    return HongguoEpisode(
+      id: var_id,
+      number: var_number,
+      title: var_title,
+      durationMs: var_durationMs,
+      playable: var_playable,
+    );
+  }
+
+  @protected
+  HongguoPlayback sse_decode_hongguo_playback(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_token = sse_decode_String(deserializer);
+    var var_profileJson = sse_decode_String(deserializer);
+    var var_streamUrl = sse_decode_String(deserializer);
+    var var_bytes = sse_decode_u_32(deserializer);
+    var var_durationMs = sse_decode_u_32(deserializer);
+    var var_encrypted = sse_decode_bool(deserializer);
+    return HongguoPlayback(
+      token: var_token,
+      profileJson: var_profileJson,
+      streamUrl: var_streamUrl,
+      bytes: var_bytes,
+      durationMs: var_durationMs,
+      encrypted: var_encrypted,
+    );
+  }
+
+  @protected
+  HongguoSeries sse_decode_hongguo_series(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_profileJson = sse_decode_String(deserializer);
+    var var_id = sse_decode_String(deserializer);
+    var var_title = sse_decode_String(deserializer);
+    var var_episodeCount = sse_decode_u_32(deserializer);
+    var var_episodes = sse_decode_list_hongguo_episode(deserializer);
+    return HongguoSeries(
+      profileJson: var_profileJson,
+      id: var_id,
+      title: var_title,
+      episodeCount: var_episodeCount,
+      episodes: var_episodes,
+    );
+  }
+
+  @protected
   int sse_decode_i_32(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return deserializer.buffer.getInt32();
@@ -1280,6 +1545,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var ans_ = <Episode>[];
     for (var idx_ = 0; idx_ < len_; ++idx_) {
       ans_.add(sse_decode_episode(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
+  List<HongguoEpisode> sse_decode_list_hongguo_episode(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <HongguoEpisode>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_hongguo_episode(deserializer));
     }
     return ans_;
   }
@@ -1565,6 +1844,43 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_hongguo_episode(
+    HongguoEpisode self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.id, serializer);
+    sse_encode_u_32(self.number, serializer);
+    sse_encode_String(self.title, serializer);
+    sse_encode_u_32(self.durationMs, serializer);
+    sse_encode_bool(self.playable, serializer);
+  }
+
+  @protected
+  void sse_encode_hongguo_playback(
+    HongguoPlayback self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.token, serializer);
+    sse_encode_String(self.profileJson, serializer);
+    sse_encode_String(self.streamUrl, serializer);
+    sse_encode_u_32(self.bytes, serializer);
+    sse_encode_u_32(self.durationMs, serializer);
+    sse_encode_bool(self.encrypted, serializer);
+  }
+
+  @protected
+  void sse_encode_hongguo_series(HongguoSeries self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.profileJson, serializer);
+    sse_encode_String(self.id, serializer);
+    sse_encode_String(self.title, serializer);
+    sse_encode_u_32(self.episodeCount, serializer);
+    sse_encode_list_hongguo_episode(self.episodes, serializer);
+  }
+
+  @protected
   void sse_encode_i_32(int self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     serializer.buffer.putInt32(self);
@@ -1618,6 +1934,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_i_32(self.length, serializer);
     for (final item in self) {
       sse_encode_episode(item, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_list_hongguo_episode(
+    List<HongguoEpisode> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_hongguo_episode(item, serializer);
     }
   }
 
