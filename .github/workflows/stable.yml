@@ -379,7 +379,10 @@ jobs:
 
   packages:
     needs: [sources, windows, linux, android, web]
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    # The source jobs are skipped unless an audit feed is configured. always()
+    # stops the implicit success() check from treating those skipped
+    # ancestors as failures; the direct build results are checked below.
+    if: ${{ always() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && needs.sources.result == 'success' && needs.windows.result == 'success' && needs.linux.result == 'success' && needs.android.result == 'success' && needs.web.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -397,7 +400,7 @@ jobs:
 
   publish:
     needs: [quality, sources, packages, apple]
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    if: ${{ always() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && needs.quality.result == 'success' && needs.sources.result == 'success' && needs.packages.result == 'success' && needs.apple.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     concurrency:
