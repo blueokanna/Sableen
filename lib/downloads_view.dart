@@ -12,11 +12,14 @@ export 'download_web_queue.dart'
 
 final _downloads = DownloadQueue();
 
-Widget downloadsPage(List<Drama> catalog, void Function(Drama, Episode) play) =>
-    Padding(
-      padding: const EdgeInsets.only(bottom: 90),
-      child: _DownloadSheet(catalog, null, null, play: play),
-    );
+Widget downloadsPage(
+  List<Drama> catalog,
+  void Function(Drama, Episode) play, {
+  required double bottomInset,
+}) => Padding(
+  padding: EdgeInsets.only(bottom: bottomInset),
+  child: _DownloadSheet(catalog, null, null, play: play),
+);
 
 Future<String?> offlinePath(Episode episode) async {
   try {

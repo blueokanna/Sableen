@@ -2,7 +2,7 @@
 <h1 align="center">Sableen</h1>
 <p align="center"><a href="README.md">简体中文</a> · <a href="https://github.com/blueokanna/Sableen/releases">Releases</a> · <a href=".github/workflows/stable.yml">Build and release workflow</a></p>
 
-Sableen is an independently maintained, cross-platform player for Chinese short dramas and animated series. Flutter provides the catalog, episode picker and player interface. Rust handles public charts, recommendation ranking, catalog validation, media verification and viewing history encoding. Guest access is available, with progress, favorites, recent searches and preferences stored on the device.
+Sableen is an independent, cross-platform client for browsing, searching and playing Chinese short dramas and animated series as a guest. Flutter provides the interface and playback controls. Rust handles public charts and keyword lookup, recommendations, catalog validation and media verification. Progress, favorites, recent searches and preferences are stored on the device.
 
 <p align="center"><img src="docs/screenshots/windows-theater.webp" alt="Windows catalog with category filters, search and a two-column shelf" width="960"></p>
 
@@ -26,7 +26,7 @@ The screenshots below show locally built Windows and Android applications.
 
 | Feature | Behavior |
 | --- | --- |
-| Catalog and search | All shuffles the catalog and offers a new order on demand. For You uses local watch time, genres and recency. Search matches the bundled catalog and the public keyword index, including title prefixes, continuous keywords, genres and near typos. Local results appear while typing; remote results merge after a short pause. Cached charts and the bundled catalog remain available when live requests fail. |
+| Catalog and search | Shuffle the catalog or browse recommendations based on local viewing history. Search by partial title, genre or multiple terms. Local matches appear while you type and merge with the public index after a short pause. Matching tolerates punctuation differences and minor typos. |
 | Episode selection and resume | Browse episodes in release order with preview availability and progress. Switch between seasons or editions. Consecutive full episodes autoplay. |
 | Playback controls | Seek, change speed or available renditions, adjust picture fit, use fullscreen and enter picture-in-picture on supported devices. Import time-stamped comments for the current episode and adjust row count, speed and opacity. |
 | Local records | Retains up to 512 episode history entries and ten recent searches. Progress is recorded by title, edition and episode. |
@@ -50,6 +50,12 @@ The native player includes the following full episodes via public FlickReels HLS
 | Seek back or forward by ten seconds | `←` or `→` |
 | Toggle fullscreen | `F` or double-click the video |
 | Open or close the episode picker | `J` |
+
+## Interface and motion
+
+The catalog, episode picker and player share Material 3 Expressive color, shape and motion. In portrait on phones, the title, episode picker and timeline stay at the bottom, with favorites, downloads and settings on the right. Widescreen video keeps its aspect ratio and offers a landscape shortcut below the picture. The episode picker adapts to narrow viewports, landscape windows and large system text.
+
+Playback controls and episode swipes use spring transitions. Posters follow an arc between the catalog and player, and episode changes reuse the mounted video surface. The interface respects the system reduced-motion setting and supports predictive back on Android. [Layout and rendering](docs/development.en.md#search-and-playback-layout)
 
 ## Installation
 

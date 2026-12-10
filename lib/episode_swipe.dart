@@ -1,7 +1,8 @@
 import 'dart:math' as math;
 
-import 'package:flutter/physics.dart' show SpringSimulation;
 import 'package:material_ui/material_ui.dart';
+
+import 'theater_motion.dart';
 
 /// Adds directional feedback to one mounted video surface.
 class EpisodeSwipe extends StatefulWidget {
@@ -36,7 +37,7 @@ class _EpisodeSwipeState extends State<EpisodeSwipe>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    if (MediaQuery.disableAnimationsOf(context)) _offset.value = 0;
+    if (TheaterMotion.reduced(context)) _offset.value = 0;
   }
 
   @override
@@ -56,26 +57,21 @@ class _EpisodeSwipeState extends State<EpisodeSwipe>
   void _settle({required bool committed, double velocity = 0}) {
     _distance = 0;
     if (_offset.value == 0) return;
-    if (MediaQuery.disableAnimationsOf(context)) {
+    if (TheaterMotion.reduced(context)) {
       _offset.value = 0;
     } else {
-      _offset.animateWith(
-        SpringSimulation(
-          committed
-              ? Springs.expressiveFastSpatial
-              : Springs.standardDefaultSpatial,
-          _offset.value,
-          0,
-          velocity.clamp(-1000.0, 1000.0),
-          snapToEnd: true,
-        ),
+      TheaterMotion.settle(
+        _offset,
+        0,
+        velocity: velocity.clamp(-1000.0, 1000.0),
+        expressive: committed,
       );
     }
   }
 
   void _drag(DragUpdateDetails details) {
     _distance += details.primaryDelta ?? 0;
-    if (MediaQuery.disableAnimationsOf(context)) return;
+    if (TheaterMotion.reduced(context)) return;
     final limit = math.min(_height * .16, 104.0);
     final available = _distance < 0 ? _forward : _backward;
     final fraction = available ? .42 : .14;

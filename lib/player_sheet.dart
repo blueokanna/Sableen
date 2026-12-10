@@ -15,15 +15,14 @@ Future<T?> showPlayerSheet<T>({
       context: context,
       sheetAnimationStyle: TheaterMotion.panel(context),
       useSafeArea: true,
-      scrollControlDisabledMaxHeightRatio: sidePanel ? .75 : 9 / 16,
+      scrollControlDisabledMaxHeightRatio: sidePanel ? .86 : 9 / 16,
       showDragHandle: true,
       builder: (context) => SafeArea(top: false, child: builder(context)),
     );
   }
   if (wide) {
-    return showDialog<T>(
+    return showPlayerDialog<T>(
       context: context,
-      animationStyle: TheaterMotion.panel(context),
       builder: (context) => Dialog(
         alignment: AlignmentDirectional.centerEnd,
         insetPadding: const EdgeInsets.all(16),
@@ -35,23 +34,36 @@ Future<T?> showPlayerSheet<T>({
       ),
     );
   }
-  // The Navigator overlay is outside the locally rotated player on locked phones.
+  return showPlayerDialog<T>(
+    context: context,
+    rotated: true,
+    builder: (context) => Dialog(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 560),
+        child: Builder(builder: builder),
+      ),
+    ),
+  );
+}
+
+/// Dialog routes are hosted outside the locally rotated video viewport.
+Future<T?> showPlayerDialog<T>({
+  required BuildContext context,
+  required WidgetBuilder builder,
+  bool rotated = false,
+}) {
   return showDialog<T>(
     context: context,
     animationStyle: TheaterMotion.panel(context),
     builder: (context) {
       final mediaQuery = MediaQuery.of(context);
-      final rotate = mediaQuery.orientation == Orientation.portrait;
+      final rotate = rotated && mediaQuery.orientation == Orientation.portrait;
+      if (!rotate) return builder(context);
       return RotatedBox(
-        quarterTurns: rotate ? 1 : 0,
+        quarterTurns: 1,
         child: MediaQuery(
-          data: rotate ? clockwisePlaybackViewport(mediaQuery) : mediaQuery,
-          child: Dialog(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 560),
-              child: Builder(builder: builder),
-            ),
-          ),
+          data: clockwisePlaybackViewport(mediaQuery),
+          child: Builder(builder: builder),
         ),
       );
     },

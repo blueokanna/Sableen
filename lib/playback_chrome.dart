@@ -1,9 +1,104 @@
 import 'package:material_ui/material_ui.dart';
 
 import 'design.dart';
+import 'player_sheet.dart';
 
-/// Positions the playback controls in the current video viewport.
-class PlaybackChrome extends StatelessWidget {
+const portraitWideVideoAlignment = Alignment(0, -.14);
+
+class PlaybackMenuAction<T> {
+  const PlaybackMenuAction({
+    required this.value,
+    required this.label,
+    required this.icon,
+    this.enabled = true,
+  });
+
+  final T value;
+  final String label;
+  final IconData icon;
+  final bool enabled;
+}
+
+class PlaybackMenu<T> extends StatelessWidget {
+  const PlaybackMenu({
+    super.key,
+    required this.items,
+    required this.onSelected,
+    required this.onOpened,
+    this.rotated = false,
+  });
+
+  final List<PlaybackMenuAction<T>> Function(BuildContext) items;
+  final ValueChanged<T> onSelected;
+  final VoidCallback onOpened;
+  final bool rotated;
+
+  @override
+  Widget build(BuildContext context) {
+    final label = context.zh('更多播放设置', '更多播放設定');
+    const icon = Icon(Icons.more_horiz_rounded);
+    if (rotated) {
+      return playerActionButton(
+        context,
+        tooltip: label,
+        icon: icon,
+        onPressed: () async {
+          onOpened();
+          final selected = await showPlayerSheet<T>(
+            context: context,
+            rotated: true,
+            builder: (context) => ListView(
+              primary: false,
+              shrinkWrap: true,
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              children: [
+                for (final action in items(context))
+                  ListTile(
+                    leading: Icon(action.icon),
+                    title: Text(action.label),
+                    enabled: action.enabled,
+                    onTap: action.enabled
+                        ? () => Navigator.pop(context, action.value)
+                        : null,
+                  ),
+              ],
+            ),
+          );
+          if (context.mounted && selected != null) onSelected(selected);
+        },
+      );
+    }
+    return PopupMenuButton<T>(
+      tooltip: label,
+      iconSize: 20,
+      padding: EdgeInsets.zero,
+      position: PopupMenuPosition.over,
+      constraints: const BoxConstraints(minWidth: 192, maxWidth: 320),
+      popUpAnimationStyle: TheaterMotion.panel(context),
+      style: glassIconStyle(context),
+      icon: icon,
+      onOpened: onOpened,
+      onSelected: onSelected,
+      itemBuilder: (context) => [
+        for (final action in items(context))
+          PopupMenuItem<T>(
+            value: action.value,
+            enabled: action.enabled,
+            child: Row(
+              children: [
+                Icon(action.icon, size: 20),
+                const SizedBox(width: 12),
+                Flexible(child: Text(action.label)),
+              ],
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+/// Places the viewing controls over the mounted video surface.
+class PlaybackChrome extends StatefulWidget {
   const PlaybackChrome({
     super.key,
     required this.visible,
@@ -13,6 +108,10 @@ class PlaybackChrome extends StatelessWidget {
     required this.episode,
     required this.settings,
     required this.transport,
+    required this.onPickEpisode,
+    this.portrait = false,
+    this.onWatchLandscape,
+    this.videoAspectRatio,
   });
 
   final bool visible;
@@ -22,266 +121,365 @@ class PlaybackChrome extends StatelessWidget {
   final String episode;
   final List<Widget> settings;
   final Widget transport;
+  final VoidCallback? onPickEpisode;
+  final bool portrait;
+  final VoidCallback? onWatchLandscape;
+  final double? videoAspectRatio;
 
   @override
-  Widget build(BuildContext context) => TweenAnimationBuilder<double>(
-    tween: Tween(end: visible ? 1 : 0),
-    duration: TheaterMotion.duration(context, Durations.short4),
-    curve: TheaterMotion.enter,
-    builder: (context, opacity, child) => opacity == 0 && !visible
-        ? const SizedBox.shrink()
-        : IgnorePointer(
-            ignoring: !visible,
-            child: ExcludeFocus(
-              excluding: !visible,
-              child: ExcludeSemantics(
-                excluding: !visible,
-                child: Transform.translate(
-                  offset: Offset(0, 6 * (1 - opacity)),
-                  child: Opacity(opacity: opacity, child: child),
-                ),
-              ),
-            ),
-          ),
-    child: Stack(
-      fit: StackFit.expand,
-      children: [
-        IgnorePointer(
-          child: Align(
-            alignment: Alignment.topCenter,
-            child: SizedBox(
-              height: 168,
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    colors: [
-                      Colors.black.withValues(alpha: .62),
-                      Colors.black.withValues(alpha: 0),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ),
-        IgnorePointer(
-          child: Align(
-            alignment: Alignment.bottomCenter,
-            child: SizedBox(
-              height: 280,
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.bottomCenter,
-                    end: Alignment.topCenter,
-                    colors: [
-                      Colors.black.withValues(alpha: .68),
-                      Colors.black.withValues(alpha: 0),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ),
-        SafeArea(
-          minimum: const EdgeInsets.fromLTRB(8, 8, 8, 14),
-          child: LayoutBuilder(
-            builder: (context, constraints) {
-              final compact = constraints.maxWidth < 600;
-              final theme = Theme.of(context);
-              final titleBlock = Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    title,
-                    maxLines: compact ? 2 : 1,
-                    overflow: TextOverflow.ellipsis,
-                    style:
-                        (compact
-                                ? theme.textTheme.titleMedium
-                                : theme.textTheme.titleLarge)
-                            ?.copyWith(
-                              fontWeight: FontWeight.w700,
-                              height: 1.15,
-                            ),
-                  ),
-                  Text(
-                    episode,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.labelMedium?.copyWith(
-                      color: theme.colorScheme.onSurfaceVariant,
-                    ),
-                  ),
-                ],
-              );
-              final options = Wrap(
-                crossAxisAlignment: WrapCrossAlignment.center,
-                alignment: WrapAlignment.end,
-                spacing: 2,
-                children: settings,
-              );
-              // Keep portrait actions within thumb reach without covering the
-              // metadata or transport. Short landscape viewports use a top row.
-              final sideActions =
-                  compact &&
-                  constraints.maxHeight > 550 &&
-                  MediaQuery.textScalerOf(context).scale(16) <= 20;
-              return Stack(
-                children: [
-                  Align(
-                    alignment: Alignment.topCenter,
-                    child: ConstrainedBox(
-                      constraints: BoxConstraints(
-                        maxWidth: 920,
-                        maxHeight: constraints.maxHeight * .41,
-                      ),
-                      child: SingleChildScrollView(
-                        primary: false,
-                        child: Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            back,
-                            if (!sideActions)
-                              Expanded(
-                                child: Wrap(
-                                  alignment: WrapAlignment.end,
-                                  crossAxisAlignment: WrapCrossAlignment.center,
-                                  spacing: 4,
-                                  children: actions,
-                                ),
-                              ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-                  if (sideActions)
-                    PositionedDirectional(
-                      end: 8,
-                      top: 64,
-                      bottom: constraints.maxHeight * .38,
-                      child: Align(
-                        alignment: Alignment.centerRight,
-                        child: SingleChildScrollView(
-                          primary: false,
-                          child: _ActionRail(actions: actions),
-                        ),
-                      ),
-                    ),
-                  Align(
-                    alignment: Alignment.bottomCenter,
-                    child: ConstrainedBox(
-                      constraints: BoxConstraints(
-                        maxWidth: 560,
-                        maxHeight:
-                            constraints.maxHeight * (sideActions ? .4 : .54),
-                      ),
-                      child: Card.filled(
-                        color: theme.colorScheme.surfaceContainerHigh
-                            .withValues(
-                              alpha: MediaQuery.highContrastOf(context)
-                                  ? 1
-                                  : .92,
-                            ),
-                        elevation: 0,
-                        clipBehavior: Clip.hardEdge,
-                        child: Padding(
-                          padding: const EdgeInsetsDirectional.fromSTEB(
-                            14,
-                            10,
-                            14,
-                            6,
-                          ),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Flexible(
-                                child: SingleChildScrollView(
-                                  primary: false,
-                                  child: compact
-                                      ? Column(
-                                          crossAxisAlignment:
-                                              CrossAxisAlignment.stretch,
-                                          children: [titleBlock, options],
-                                        )
-                                      : Row(
-                                          children: [
-                                            Expanded(child: titleBlock),
-                                            ConstrainedBox(
-                                              constraints: const BoxConstraints(
-                                                maxWidth: 360,
-                                              ),
-                                              child: options,
-                                            ),
-                                          ],
-                                        ),
-                                ),
-                              ),
-                              transport,
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              );
-            },
-          ),
-        ),
-      ],
-    ),
-  );
+  State<PlaybackChrome> createState() => _PlaybackChromeState();
 }
 
-class _ActionRail extends StatelessWidget {
-  const _ActionRail({required this.actions});
+class _PlaybackChromeState extends State<PlaybackChrome>
+    with SingleTickerProviderStateMixin {
+  late final _progress = AnimationController.unbounded(
+    vsync: this,
+    value: widget.visible ? 1 : 0,
+  );
 
-  final List<Widget> actions;
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (TheaterMotion.reduced(context)) {
+      _progress.value = widget.visible ? 1 : 0;
+    }
+  }
+
+  @override
+  void didUpdateWidget(PlaybackChrome oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.visible == oldWidget.visible) return;
+    final target = widget.visible ? 1.0 : 0.0;
+    if (TheaterMotion.reduced(context)) {
+      _progress.value = target;
+    } else {
+      TheaterMotion.settle(_progress, target, expressive: widget.visible);
+    }
+  }
+
+  @override
+  void dispose() {
+    _progress.dispose();
+    super.dispose();
+  }
+
+  Widget _move(Widget child, double travel) => AnimatedBuilder(
+    animation: _progress,
+    child: child,
+    builder: (_, child) => Transform.translate(
+      offset: Offset(0, (1 - _progress.value) * travel),
+      child: Opacity(opacity: _progress.value.clamp(0, 1), child: child),
+    ),
+  );
 
   @override
   Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: colors.surfaceContainerHigh.withValues(alpha: .76),
-        borderRadius: BorderRadius.circular(26),
-        border: Border.all(color: colors.outlineVariant.withValues(alpha: .38)),
-        boxShadow: [
-          BoxShadow(
-            color: colors.shadow.withValues(alpha: .22),
-            blurRadius: 18,
-            offset: const Offset(0, 6),
-          ),
-        ],
-      ),
-      child: Padding(
-        padding: const EdgeInsets.all(3),
-        child: IconButtonTheme(
-          data: const IconButtonThemeData(
-            style: ButtonStyle(
-              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-              visualDensity: VisualDensity.compact,
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final highContrast = MediaQuery.highContrastOf(context);
+    final portrait = widget.portrait;
+    final metadata = Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Semantics(
+          header: true,
+          child: Tooltip(
+            message: widget.title,
+            excludeFromSemantics: true,
+            child: Text(
+              widget.title,
+              maxLines: portrait ? 2 : 1,
+              overflow: TextOverflow.ellipsis,
+              style:
+                  (portrait
+                          ? theme.textTheme.titleLarge
+                          : theme.textTheme.titleMedium)
+                      ?.copyWith(fontWeight: FontWeight.w700, height: 1.2),
             ),
           ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              for (final action in actions)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 2),
-                  child: action,
-                ),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          widget.episode,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: theme.textTheme.bodySmall?.copyWith(
+            color: colors.onSurfaceVariant,
+          ),
+        ),
+      ],
+    );
+
+    final episodeLabel = context.zh('选集', '選集');
+    final picker = Tooltip(
+      message: episodeLabel,
+      child: FilledButton.tonal(
+        style: FilledButton.styleFrom(
+          minimumSize: const Size(0, 48),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+          backgroundColor: colors.primaryContainer,
+          foregroundColor: colors.onPrimaryContainer,
+        ),
+        onPressed: widget.onPickEpisode,
+        child: Row(
+          mainAxisSize: portrait ? MainAxisSize.max : MainAxisSize.min,
+          children: [
+            const Icon(Icons.video_library_outlined, size: 19),
+            const SizedBox(width: 10),
+            Text(episodeLabel),
+            if (portrait) ...[
+              const Spacer(),
+              const Icon(Icons.chevron_right_rounded, size: 20),
             ],
+          ],
+        ),
+      ),
+    );
+
+    final footer = SingleChildScrollView(
+      primary: false,
+      padding: EdgeInsets.fromLTRB(portrait ? 4 : 12, 6, portrait ? 4 : 12, 0),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          metadata,
+          const SizedBox(height: 8),
+          if (portrait)
+            picker
+          else
+            Wrap(
+              spacing: 4,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [picker, ...widget.settings, ...widget.actions],
+            ),
+          widget.transport,
+        ],
+      ),
+    );
+    final controls = portrait && !highContrast
+        ? footer
+        : Material(
+            color: highContrast
+                ? colors.surface
+                : colors.surface.withValues(alpha: .88),
+            borderRadius: BorderRadius.circular(18),
+            child: footer,
+          );
+    final landscape = widget.onWatchLandscape;
+
+    return AnimatedBuilder(
+      animation: _progress,
+      builder: (_, child) => Offstage(
+        offstage: !widget.visible && !_progress.isAnimating,
+        child: child,
+      ),
+      child: IgnorePointer(
+        ignoring: !widget.visible,
+        child: ExcludeFocus(
+          excluding: !widget.visible,
+          child: ExcludeSemantics(
+            excluding: !widget.visible,
+            child: CustomPaint(
+              painter: _PlaybackScrim(_progress),
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final aspect = widget.videoAspectRatio;
+                  final size = constraints.biggest;
+                  final pictureBottom = landscape != null && aspect != null
+                      ? portraitWideVideoAlignment
+                            .inscribe(
+                              Size(size.width, size.width / aspect),
+                              Offset.zero & size,
+                            )
+                            .bottom
+                      : null;
+                  return SafeArea(
+                    minimum: const EdgeInsets.fromLTRB(12, 8, 12, 12),
+                    child: CustomMultiChildLayout(
+                      delegate: _PlaybackLayout(
+                        portrait: portrait,
+                        pictureBottom: pictureBottom == null
+                            ? null
+                            : pictureBottom -
+                                  MediaQuery.paddingOf(context).top
+                                      .clamp(8, double.infinity),
+                        textDirection: Directionality.of(context),
+                      ),
+                      children: [
+                        LayoutId(
+                          id: _PlaybackSlot.controls,
+                          child: _move(controls, 12),
+                        ),
+                        LayoutId(
+                          id: _PlaybackSlot.back,
+                          child: _move(widget.back, -8),
+                        ),
+                        if (portrait && widget.actions.isNotEmpty)
+                          LayoutId(
+                            id: _PlaybackSlot.actions,
+                            child: _move(
+                              SingleChildScrollView(
+                                primary: false,
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: widget.actions,
+                                ),
+                              ),
+                              8,
+                            ),
+                          ),
+                        if (pictureBottom != null)
+                          LayoutId(
+                            id: _PlaybackSlot.landscape,
+                            child: _move(
+                              FilledButton.tonalIcon(
+                                style: FilledButton.styleFrom(
+                                  backgroundColor: const Color(0xd92b2b30),
+                                  foregroundColor: Colors.white,
+                                  minimumSize: const Size(0, 48),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 14,
+                                  ),
+                                  shape: const StadiumBorder(),
+                                ),
+                                onPressed: landscape,
+                                icon: const Icon(
+                                  Icons.screen_rotation_outlined,
+                                  size: 18,
+                                ),
+                                label: Text(context.zh('横屏观看', '橫向觀看')),
+                              ),
+                              6,
+                            ),
+                          ),
+                      ],
+                    ),
+                  );
+                },
+              ),
+            ),
           ),
         ),
       ),
     );
   }
+}
+
+enum _PlaybackSlot { back, controls, actions, landscape }
+
+class _PlaybackLayout extends MultiChildLayoutDelegate {
+  _PlaybackLayout({
+    required this.portrait,
+    required this.pictureBottom,
+    required this.textDirection,
+  });
+
+  final bool portrait;
+  final double? pictureBottom;
+  final TextDirection textDirection;
+
+  @override
+  void performLayout(Size size) {
+    final back = layoutChild(_PlaybackSlot.back, BoxConstraints.loose(size));
+    const gap = 8.0;
+    final minTop = (back.height + gap).clamp(0.0, size.height);
+    final controls = layoutChild(
+      _PlaybackSlot.controls,
+      BoxConstraints.tightFor(
+        width: portrait ? size.width : size.width.clamp(0.0, 720),
+      ).copyWith(maxHeight: size.height - minTop),
+    );
+    final controlsTop = size.height - controls.height;
+    positionChild(
+      _PlaybackSlot.controls,
+      Offset((size.width - controls.width) / 2, controlsTop),
+    );
+    if (hasChild(_PlaybackSlot.actions)) {
+      final actions = layoutChild(
+        _PlaybackSlot.actions,
+        BoxConstraints(
+          maxWidth: size.width,
+          maxHeight: (controlsTop - minTop - gap).clamp(0.0, size.height),
+        ),
+      );
+      positionChild(
+        _PlaybackSlot.actions,
+        Offset(
+          textDirection == TextDirection.ltr ? size.width - actions.width : 0,
+          controlsTop - actions.height - gap,
+        ),
+      );
+    }
+    if (hasChild(_PlaybackSlot.landscape)) {
+      final button = layoutChild(
+        _PlaybackSlot.landscape,
+        BoxConstraints(
+          maxWidth: (size.width - 120).clamp(0.0, 300),
+          maxHeight: (controlsTop - minTop - gap).clamp(0.0, size.height),
+        ),
+      );
+      if (button.height > 0) {
+        final y = (pictureBottom! + gap).clamp(
+          minTop,
+          controlsTop - button.height - gap,
+        );
+        positionChild(
+          _PlaybackSlot.landscape,
+          Offset((size.width - button.width) / 2, y),
+        );
+      } else {
+        positionChild(_PlaybackSlot.landscape, Offset.zero);
+      }
+    }
+    positionChild(
+      _PlaybackSlot.back,
+      Offset(
+        textDirection == TextDirection.ltr ? 0 : size.width - back.width,
+        0,
+      ),
+    );
+  }
+
+  @override
+  bool shouldRelayout(_PlaybackLayout oldDelegate) =>
+      oldDelegate.portrait != portrait ||
+      oldDelegate.pictureBottom != pictureBottom ||
+      oldDelegate.textDirection != textDirection;
+}
+
+class _PlaybackScrim extends CustomPainter {
+  _PlaybackScrim(this.progress) : super(repaint: progress);
+
+  final Animation<double> progress;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final opacity = progress.value.clamp(0.0, 1.0);
+    if (opacity == 0) return;
+    final rect = Offset.zero & size;
+    canvas.drawRect(
+      rect,
+      Paint()
+        ..shader = LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [
+            Colors.black.withValues(alpha: opacity * .55),
+            Colors.transparent,
+            Colors.transparent,
+            Colors.black.withValues(alpha: opacity * .94),
+          ],
+          stops: const [0, .26, .58, 1],
+        ).createShader(rect),
+    );
+  }
+
+  @override
+  bool? hitTest(Offset position) => false;
+
+  @override
+  bool shouldRepaint(_PlaybackScrim oldDelegate) =>
+      oldDelegate.progress != progress;
 }

@@ -70,14 +70,28 @@ class MainActivity : FlutterActivity() {
 
     @Suppress("DEPRECATION")
     private fun applyCadence(fps: Double) {
-        if (android.os.Build.VERSION.SDK_INT < 23) return
+        if (Build.VERSION.SDK_INT < 31) return
         val screen = windowManager.defaultDisplay
         val active = screen.mode
-        val target = if (fps.isFinite() && fps in 1.0..240.0) screen.supportedModes
-            .filter { it.physicalWidth == active.physicalWidth && it.physicalHeight == active.physicalHeight }
-            .filter { val multiple = round(it.refreshRate / fps); multiple >= 1 && abs(it.refreshRate - multiple * fps) <= 0.5 }
-            .minWithOrNull(compareBy({ round(it.refreshRate / fps) }, { abs(it.refreshRate - round(it.refreshRate / fps) * fps) }, { it.modeId != active.modeId }))?.modeId ?: 0 else 0
         val params = window.attributes
+        fun matches(rate: Float): Boolean {
+            val multiple = round(rate / fps)
+            return rate >= 59.5f && multiple >= 1 && abs(rate - multiple * fps) <= 0.5
+        }
+        // The Flutter window also presents controls. Keep the current refresh
+        // rate when it matches, and only request a seamless alternative.
+        val target = when {
+            !fps.isFinite() || fps !in 1.0..240.0 -> 0
+            matches(active.refreshRate) -> params.preferredDisplayModeId.takeIf { it == active.modeId } ?: 0
+            else -> screen.supportedModes.asSequence()
+                .filter { it.physicalWidth == active.physicalWidth && it.physicalHeight == active.physicalHeight }
+                .filter { mode ->
+                    matches(mode.refreshRate) && active.alternativeRefreshRates.any {
+                        abs(it - mode.refreshRate) <= 0.1f
+                    }
+                }
+                .minByOrNull { abs(it.refreshRate - active.refreshRate) }?.modeId ?: 0
+        }
         if (params.preferredDisplayModeId != target) {
             params.preferredDisplayModeId = target
             window.attributes = params

@@ -4,6 +4,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+export 'theater_motion.dart';
+
 enum Glass { solid, blur, liquid, aero }
 
 enum Palette { dynamic, monet, amoled }
@@ -26,74 +28,22 @@ extension ChineseText on BuildContext {
       : simplified;
 }
 
-abstract final class TheaterMotion {
-  static const enter = Easing.emphasizedDecelerate;
-  static const exit = Easing.emphasizedAccelerate;
-
-  static Duration duration(
-    BuildContext context, [
-    Duration normal = Durations.medium2,
-  ]) => MediaQuery.disableAnimationsOf(context) ? Duration.zero : normal;
-
-  static AnimationStyle panel(BuildContext context) =>
-      MediaQuery.disableAnimationsOf(context)
-      ? AnimationStyle.noAnimation
-      : const AnimationStyle(
-          duration: Durations.medium4,
-          reverseDuration: Durations.short4,
-          curve: enter,
-          reverseCurve: exit,
-        );
-
-  static ChipAnimationStyle chip(BuildContext context) => ChipAnimationStyle(
-    selectAnimation: AnimationStyle(
-      duration: duration(context, Durations.short4),
-      reverseDuration: duration(context, Durations.short3),
-    ),
-  );
-}
-
-/// Slides arriving content while keeping its subtree mounted.
-class MotionIn extends StatelessWidget {
-  const MotionIn({super.key, required this.from, required this.child});
-
-  final Offset from;
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) {
-    final duration = TheaterMotion.duration(context);
-    return TweenAnimationBuilder<Offset>(
-      tween: Tween(
-        begin: duration == Duration.zero ? Offset.zero : from,
-        end: Offset.zero,
-      ),
-      duration: duration,
-      curve: TheaterMotion.enter,
-      child: child,
-      builder: (_, offset, child) => Transform.translate(
-        offset: duration == Duration.zero ? Offset.zero : offset,
-        child: child,
-      ),
-    );
-  }
-}
-
 ButtonStyle glassIconStyle(
   BuildContext context, {
   Color? background,
   Color? foreground,
 }) {
-  final colors = Theme.of(context).colorScheme;
   return IconButton.styleFrom(
     backgroundColor:
-        background ?? colors.surfaceContainerHigh.withValues(alpha: .84),
-    foregroundColor: foreground ?? colors.onSurface,
-    minimumSize: const Size(42, 42),
-    maximumSize: const Size(42, 42),
+        background ??
+        (MediaQuery.highContrastOf(context)
+            ? const Color(0xff202024)
+            : const Color(0x99202024)),
+    foregroundColor: foreground ?? Colors.white,
+    fixedSize: const Size(48, 48),
     padding: EdgeInsets.zero,
     tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-    visualDensity: VisualDensity.compact,
+    visualDensity: VisualDensity.standard,
     shape: const CircleBorder(),
   );
 }
@@ -130,10 +80,11 @@ void selectionFeedback() {
 ThemeData theaterTheme(
   Brightness brightness,
   ColorScheme? system,
-  Palette mode,
-) {
+  Palette mode, {
+  Color? seed,
+}) {
   final generated = ColorScheme.fromSeed(
-    seedColor: system?.primary ?? const Color(0xffa74055),
+    seedColor: seed ?? system?.primary ?? const Color(0xffa74055),
     brightness: brightness,
     dynamicSchemeVariant: DynamicSchemeVariant.expressive,
   );

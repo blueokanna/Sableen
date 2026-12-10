@@ -56,7 +56,9 @@ extension PreferenceAction on BuildContext {
 }
 
 class Settings extends StatelessWidget {
-  const Settings(this.preferences, {super.key});
+  const Settings(this.preferences, {super.key, required this.bottomInset});
+
+  final double bottomInset;
   final Preferences preferences;
   @override
   Widget build(BuildContext context) => ListenableBuilder(
@@ -132,7 +134,7 @@ class Settings extends StatelessWidget {
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 720),
             child: ListView(
-              padding: const EdgeInsets.fromLTRB(24, 24, 24, 108),
+              padding: EdgeInsets.fromLTRB(24, 24, 24, bottomInset),
               children: [
                 section(context.zh('浏览', '瀏覽'), [
                   setting(

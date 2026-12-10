@@ -356,14 +356,27 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         await Navigator.push(
           context,
           MaterialPageRoute(
-            builder: (_) => Theater(
-              library: library,
-              drama: drama,
-              initial: initial,
-              initialFile: selected,
-              preferOffline: preferOffline,
-              poster: poster,
-            ),
+            builder: (context) {
+              final theme = Theme.of(context);
+              return Theme(
+                data: theme.brightness == Brightness.dark
+                    ? theme
+                    : theaterTheme(
+                        Brightness.dark,
+                        null,
+                        Palette.monet,
+                        seed: theme.colorScheme.primary,
+                      ),
+                child: Theater(
+                  library: library,
+                  drama: drama,
+                  initial: initial,
+                  initialFile: selected,
+                  preferOffline: preferOffline,
+                  poster: poster,
+                ),
+              );
+            },
           ),
         );
       } finally {
@@ -407,34 +420,30 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     }
   }
 
-  List<Drama> _results(Iterable<Drama> titles, {bool matchQuery = true}) =>
-      titles
-          .where((d) {
-            final origin = library.publishers[d.id];
-            if (filter == _Filter.live && origin != Publisher.hongguo ||
-                filter == _Filter.comic && origin != Publisher.comic) {
-              return false;
-            }
-            if (onlyFavorites && !library.favorites.value.contains(d.id)) {
-              return false;
-            }
-            return !matchQuery ||
-                query.isEmpty ||
-                d.title.toLowerCase().contains(query) ||
-                d.tags.any((tag) => tag.toLowerCase().contains(query));
-          })
-          .toList(growable: false);
+  List<Drama> _results(Iterable<Drama> titles) => titles
+      .where((d) {
+        final origin = library.publishers[d.id];
+        if (filter == _Filter.live && origin != Publisher.hongguo ||
+            filter == _Filter.comic && origin != Publisher.comic) {
+          return false;
+        }
+        return !onlyFavorites || library.favorites.value.contains(d.id);
+      })
+      .toList(growable: false);
 
   Widget _catalog(BuildContext context, {required bool history}) {
     final seen = <String>{};
     final wide = MediaQuery.sizeOf(context).width >= 760;
     final insets = wide ? 36.0 : 16.0;
+    final keyboardOpen =
+        !history && MediaQuery.viewInsetsOf(context).bottom > 0;
     final searchField = SearchBar(
       controller: search,
       leading: const Icon(Icons.search_rounded),
       hintText: context.zh('搜索剧名或题材', '搜尋劇名或題材'),
       onChanged: _searchChanged,
       onSubmitted: _submitSearch,
+      textInputAction: TextInputAction.search,
       trailing: [
         if (query.isNotEmpty)
           IconButton(
@@ -449,26 +458,31 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         ),
       ],
     );
-    Widget shelf(List<Drama> items) => DramaShelf(
-      library: library,
-      columns: widget.preferences.columns,
-      titles: items,
-      history: history,
-      loadingSeries: loadingSeries,
-      onOpen: (drama, poster, episode) {
-        if (!history && query.isNotEmpty) {
-          unawaited(_changeSearches(SearchHistoryAction.add, search.text));
-        }
-        unawaited(_watch(drama, poster, episode));
-      },
-      emptyText: history
-          ? context.zh('还没有观看记录', '還沒有觀看紀錄')
-          : onlyFavorites
-          ? context.zh('没有匹配的收藏', '沒有符合的收藏')
-          : query.isNotEmpty
-          ? context.zh('没有找到相关剧目', '沒有找到相關劇目')
-          : context.zh('没有匹配的剧目', '沒有符合的劇目'),
-    );
+    Widget shelf(List<Drama> items) =>
+        !history && searchLoading && items.isEmpty
+        ? const SliverToBoxAdapter()
+        : DramaShelf(
+            library: library,
+            columns: widget.preferences.columns,
+            titles: items,
+            history: history,
+            loadingSeries: loadingSeries,
+            onOpen: (drama, poster, episode) {
+              if (!history && query.isNotEmpty) {
+                unawaited(
+                  _changeSearches(SearchHistoryAction.add, search.text),
+                );
+              }
+              unawaited(_watch(drama, poster, episode));
+            },
+            emptyText: history
+                ? context.zh('还没有观看记录', '還沒有觀看紀錄')
+                : onlyFavorites
+                ? context.zh('没有匹配的收藏', '沒有符合的收藏')
+                : query.isNotEmpty
+                ? context.zh('没有找到相关剧目', '沒有找到相關劇目')
+                : context.zh('没有匹配的剧目', '沒有符合的劇目'),
+          );
     final labels = [
       '全部',
       context.zh('猜你喜欢', '猜你喜歡'),
@@ -622,16 +636,18 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                         ),
                     ],
                   ),
-                  const SizedBox(height: 14),
+                  const SizedBox(height: 10),
+                  SizedBox(
+                    height: 4,
+                    child: searchLoading
+                        ? LinearProgressIndicator(
+                            minHeight: 3,
+                            semanticsLabel: context.zh('正在搜索', '正在搜尋'),
+                          )
+                        : null,
+                  ),
                 ],
               ),
-            ),
-          ),
-        if (query.isNotEmpty && searchLoading)
-          const SliverToBoxAdapter(
-            child: Padding(
-              padding: EdgeInsets.symmetric(horizontal: 18),
-              child: LinearProgressIndicator(minHeight: 2),
             ),
           ),
         if (query.isNotEmpty && searchFailed)
@@ -657,7 +673,12 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             ),
           ),
         SliverPadding(
-          padding: EdgeInsets.fromLTRB(insets, 0, insets, 110),
+          padding: EdgeInsets.fromLTRB(
+            insets,
+            0,
+            insets,
+            keyboardOpen ? 12 : TheaterNavigation.contentInset(context),
+          ),
           sliver: history
               ? shelf([
                   for (final p in library.history)
@@ -668,9 +689,9 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                   _results([
                     for (final drama in searchResults ?? const <Drama>[])
                       library.byId[drama.id] ?? drama,
-                  ], matchQuery: false),
+                  ]),
                 )
-              : filter == _Filter.recommended && query.isEmpty && !onlyFavorites
+              : filter == _Filter.recommended && !onlyFavorites
               ? FutureBuilder<List<Drama>>(
                   future: ranked,
                   builder: (context, snapshot) {
@@ -731,8 +752,12 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         2 => downloadsPage(
           library.downloadCatalog,
           (d, e) => _watch(library.byId[d.id] ?? d, null, e, true),
+          bottomInset: TheaterNavigation.contentInset(context),
         ),
-        _ => Settings(widget.preferences),
+        _ => Settings(
+          widget.preferences,
+          bottomInset: TheaterNavigation.contentInset(context),
+        ),
       };
       return Scaffold(
         body: SafeArea(

@@ -16,6 +16,11 @@ class TheaterNavigation extends StatelessWidget {
   final int index;
   final ValueChanged<int> select;
 
+  static double _height(BuildContext context) =>
+      54 + MediaQuery.textScalerOf(context).scale(12);
+
+  static double contentInset(BuildContext context) => _height(context) + 22;
+
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
@@ -80,7 +85,7 @@ class TheaterNavigation extends StatelessWidget {
             selectionFeedback();
             select(next);
           },
-          height: 66,
+          height: _height(context),
           backgroundColor: Colors.transparent,
           surfaceTintColor: Colors.transparent,
           shadowColor: Colors.transparent,

@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import 'design.dart';
 import 'episode_media.dart';
 import 'playback_labels.dart';
+import 'player_sheet.dart';
 import 'src/rust/api/discovery.dart';
 import 'src/rust/api/library.dart';
 
@@ -22,6 +23,7 @@ class EpisodePicker extends StatefulWidget {
     this.descriptionFor,
     this.castFor,
     this.selectSeasonFirst = false,
+    this.rotated = false,
   });
 
   final Drama drama;
@@ -32,6 +34,7 @@ class EpisodePicker extends StatefulWidget {
   final String? Function(Drama)? descriptionFor;
   final Future<List<PublicCastMember>> Function(Drama)? castFor;
   final bool selectSeasonFirst;
+  final bool rotated;
 
   @override
   State<EpisodePicker> createState() => _EpisodePickerState();
@@ -51,7 +54,7 @@ class _EpisodePickerState extends State<EpisodePicker> {
 
   int _currentGroup() {
     final index = current;
-    return index == null
+    return index == null || index < 0 || index >= episodes.length
         ? 0
         : math.max(0, published.indexOf(episodes[index].id)) ~/ pageSize;
   }
@@ -73,9 +76,9 @@ class _EpisodePickerState extends State<EpisodePicker> {
   void _showDetails(String? description) {
     final drama = season;
     final cast = widget.castFor?.call(drama);
-    showDialog<void>(
+    showPlayerDialog<void>(
       context: context,
-      animationStyle: TheaterMotion.panel(context),
+      rotated: widget.rotated,
       builder: (context) => AlertDialog(
         scrollable: true,
         title: SelectableText(drama.title),
@@ -154,115 +157,122 @@ class _EpisodePickerState extends State<EpisodePicker> {
     ].join(' · ');
     String range(int i) =>
         '${i * pageSize + 1}–${math.min((i + 1) * pageSize, order.length)}';
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Padding(
-          padding: const EdgeInsetsDirectional.fromSTEB(16, 8, 8, 8),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Semantics(
-                header: true,
-                child: Text(
-                  choosingSeason ? '系列全季' : season.title,
-                  style: theme.textTheme.titleLarge,
-                  maxLines: 3,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-              if (!choosingSeason && countLabel.isNotEmpty)
-                Padding(
-                  padding: const EdgeInsets.only(top: 4),
-                  child: Semantics(
-                    container: true,
+    return MotionIn(
+      key: ValueKey((season.id, group, choosingSeason, choosingGroup)),
+      from: const Offset(0, 8),
+      child: CustomScrollView(
+        primary: false,
+        shrinkWrap: true,
+        slivers: [
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsetsDirectional.fromSTEB(16, 8, 16, 8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Semantics(
+                    header: true,
                     child: Text(
-                      countLabel,
-                      style: theme.textTheme.bodyMedium?.copyWith(
-                        color: colors.onSurfaceVariant,
-                      ),
+                      choosingSeason ? '系列全季' : season.title,
+                      style: theme.textTheme.titleLarge,
+                      maxLines: 3,
+                      overflow: TextOverflow.ellipsis,
                     ),
                   ),
-                ),
-              if (!choosingSeason)
-                Wrap(
-                  spacing: 4,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    if (order.length > pageSize)
-                      TextButton.icon(
-                        onPressed: () =>
-                            setState(() => choosingGroup = !choosingGroup),
-                        iconAlignment: IconAlignment.end,
-                        icon: Icon(
-                          choosingGroup ? Icons.expand_less : Icons.expand_more,
+                  if (!choosingSeason && countLabel.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 4),
+                      child: Semantics(
+                        container: true,
+                        child: Text(
+                          countLabel,
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            color: colors.onSurfaceVariant,
+                          ),
                         ),
-                        label: Text(range(group)),
                       ),
-                    if (description != null || widget.castFor != null)
-                      IconButton(
-                        tooltip: context.zh('剧目简介', '劇目簡介'),
-                        icon: const Icon(Icons.info_outline_rounded),
-                        onPressed: () => _showDetails(description),
-                      ),
-                    IconButton(
-                      tooltip: context.zh('复制剧名', '複製劇名'),
-                      icon: const Icon(Icons.content_copy_rounded),
-                      onPressed: _copyTitle,
                     ),
+                  if (!choosingSeason)
+                    Wrap(
+                      spacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        if (order.length > pageSize)
+                          TextButton.icon(
+                            onPressed: () =>
+                                setState(() => choosingGroup = !choosingGroup),
+                            iconAlignment: IconAlignment.end,
+                            icon: Icon(
+                              choosingGroup
+                                  ? Icons.expand_less
+                                  : Icons.expand_more,
+                            ),
+                            label: Text(range(group)),
+                          ),
+                        if (description != null || widget.castFor != null)
+                          IconButton(
+                            tooltip: context.zh('剧目简介', '劇目簡介'),
+                            icon: const Icon(Icons.info_outline_rounded),
+                            onPressed: () => _showDetails(description),
+                          ),
+                        IconButton(
+                          tooltip: context.zh('复制剧名', '複製劇名'),
+                          icon: const Icon(Icons.content_copy_rounded),
+                          onPressed: _copyTitle,
+                        ),
+                      ],
+                    ),
+                ],
+              ),
+            ),
+          ),
+          if (!choosingSeason && editions.length > 1)
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                child: Wrap(
+                  spacing: 8,
+                  children: [
+                    for (final edition in editions)
+                      ChoiceChip(
+                        chipAnimationStyle: TheaterMotion.chip(context),
+                        label: Text(
+                          '${edition.id == editions.first.id ? context.zh('红果', '紅果') : 'FlickReels'} ${edition.episodeCount ?? edition.episodes.length} 集',
+                        ),
+                        selected: edition.id == season.id,
+                        onSelected: (_) => setState(() {
+                          season = edition;
+                          group = _currentGroup();
+                          choosingGroup = false;
+                        }),
+                      ),
                   ],
                 ),
-            ],
-          ),
-        ),
-        if (!choosingSeason && editions.length > 1)
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: Wrap(
-              spacing: 8,
-              children: [
-                for (final edition in editions)
-                  ChoiceChip(
-                    chipAnimationStyle: TheaterMotion.chip(context),
-                    label: Text(
-                      '${edition.id == editions.first.id ? context.zh('红果', '紅果') : 'FlickReels'} ${edition.episodeCount ?? edition.episodes.length} 集',
-                    ),
-                    selected: edition.id == season.id,
-                    onSelected: (_) => setState(() {
-                      season = edition;
-                      group = _currentGroup();
-                      choosingGroup = false;
-                    }),
-                  ),
-              ],
+              ),
             ),
-          ),
-        if (widget.seasons.length > 1)
-          Align(
-            alignment: AlignmentDirectional.centerStart,
-            child: Padding(
-              padding: const EdgeInsetsDirectional.only(start: 12),
-              child: TextButton.icon(
-                onPressed: () =>
-                    setState(() => choosingSeason = !choosingSeason),
-                icon: const Icon(Icons.collections_bookmark_outlined),
-                label: Text(
-                  choosingSeason
-                      ? context.zh('返回选集', '返回選集')
-                      : '第 ${season.seasonNumber} 季 · 系列全季',
+          if (widget.seasons.length > 1)
+            SliverToBoxAdapter(
+              child: Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: Padding(
+                  padding: const EdgeInsetsDirectional.only(start: 12),
+                  child: TextButton.icon(
+                    onPressed: () =>
+                        setState(() => choosingSeason = !choosingSeason),
+                    icon: const Icon(Icons.collections_bookmark_outlined),
+                    label: Text(
+                      choosingSeason
+                          ? context.zh('返回选集', '返回選集')
+                          : '第 ${season.seasonNumber} 季 · 系列全季',
+                    ),
+                  ),
                 ),
               ),
             ),
-          ),
-        Flexible(
-          child: MotionIn(
-            key: ValueKey((season.id, group, choosingSeason, choosingGroup)),
-            from: const Offset(0, 10),
-            child: choosingSeason
-                ? ListView.builder(
-                    key: const ValueKey('seasons'),
-                    shrinkWrap: true,
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(12, 0, 12, 16),
+            sliver: choosingSeason
+                ? SliverList.builder(
                     itemCount: widget.seasons.length,
                     itemBuilder: (context, index) {
                       final next = widget.seasons[index];
@@ -285,46 +295,50 @@ class _EpisodePickerState extends State<EpisodePicker> {
                     },
                   )
                 : choosingGroup
-                ? GridView.builder(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 16,
-                      vertical: 8,
+                ? SliverGrid.builder(
+                    gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
+                      maxCrossAxisExtent: MediaQuery.textScalerOf(context)
+                          .scale(140),
+                      mainAxisExtent: math.max(
+                        48,
+                        MediaQuery.textScalerOf(context).scale(18) + 20,
+                      ),
+                      crossAxisSpacing: 4,
+                      mainAxisSpacing: 4,
                     ),
-                    gridDelegate:
-                        const SliverGridDelegateWithMaxCrossAxisExtent(
-                          maxCrossAxisExtent: 140,
-                          mainAxisExtent: 48,
-                          crossAxisSpacing: 4,
-                          mainAxisSpacing: 4,
-                        ),
-                    shrinkWrap: true,
                     itemCount: (order.length + pageSize - 1) ~/ pageSize,
                     itemBuilder: (context, i) => OutlinedButton(
                       onPressed: () => setState(() {
                         group = i;
                         choosingGroup = false;
                       }),
-                      child: Text(range(i)),
+                      style: OutlinedButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                      ),
+                      child: Text(
+                        range(i),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ),
                   )
                 : order.isEmpty
-                ? Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 24, 16, 32),
-                    child: Semantics(
-                      container: true,
-                      child: Text(
-                        context.zh('暂无片源', '暫無片源'),
-                        textAlign: TextAlign.center,
-                        style: theme.textTheme.bodyLarge?.copyWith(
-                          color: colors.onSurfaceVariant,
+                ? SliverToBoxAdapter(
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 24, 16, 32),
+                      child: Semantics(
+                        container: true,
+                        child: Text(
+                          context.zh('暂无片源', '暫無片源'),
+                          textAlign: TextAlign.center,
+                          style: theme.textTheme.bodyLarge?.copyWith(
+                            color: colors.onSurfaceVariant,
+                          ),
                         ),
                       ),
                     ),
                   )
-                : ListView.builder(
-                    key: ValueKey((season.id, group)),
-                    padding: const EdgeInsets.fromLTRB(12, 0, 12, 16),
-                    shrinkWrap: true,
+                : SliverList.builder(
                     itemCount: math.min(pageSize, order.length - start),
                     itemBuilder: (context, row) {
                       final id = order[start + row];
@@ -380,8 +394,8 @@ class _EpisodePickerState extends State<EpisodePicker> {
                     },
                   ),
           ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 }

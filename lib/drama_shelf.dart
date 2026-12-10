@@ -58,7 +58,7 @@ class DramaShelf extends StatelessWidget {
           fontWeight: FontWeight.w700,
         );
         final statusStyle = theme.textTheme.bodySmall!;
-        final statusLines = horizontal ? 2 : 1;
+        const statusLines = 2;
         final textScale = MediaQuery.textScalerOf(context);
         double lineHeight(TextStyle style) =>
             textScale.scale(style.fontSize!) * (style.height ?? 1.4);
@@ -69,7 +69,7 @@ class DramaShelf extends StatelessWidget {
                 width >= 340 ? (width * .42).clamp(148.0, 218.0) : 140.0,
                 32 + textHeight + lineHeight(categoryStyle),
               )
-            : width * 1.34 + textHeight + 28;
+            : width * 1.34 + textHeight + 24 + (history ? 8 : 0);
         final indices = {
           for (final (index, title) in titles.indexed) title.id: index,
         };
@@ -140,12 +140,11 @@ class DramaShelf extends StatelessWidget {
                 child: Icon(Icons.movie_outlined, color: colors.primary),
               ),
             );
-            final poster = MediaQuery.disableAnimationsOf(context)
+            final poster = TheaterMotion.reduced(context)
                 ? cover
                 : Hero(
                     tag: drama.id,
-                    createRectTween: (begin, end) =>
-                        MaterialRectCenterArcTween(begin: begin, end: end),
+                    createRectTween: TheaterMotion.posterPath,
                     child: cover,
                   );
             final details = Column(
@@ -225,21 +224,26 @@ class DramaShelf extends StatelessWidget {
                             poster,
                             PositionedDirectional(
                               start: 8,
+                              end: 8,
                               bottom: 8,
-                              child: DecoratedBox(
-                                decoration: ShapeDecoration(
-                                  color: colors.surfaceContainerHigh,
-                                  shape: const StadiumBorder(),
-                                ),
-                                child: Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 9,
-                                    vertical: 3,
+                              child: Align(
+                                alignment: AlignmentDirectional.bottomStart,
+                                child: DecoratedBox(
+                                  decoration: ShapeDecoration(
+                                    color: colors.surfaceContainerHigh,
+                                    shape: const StadiumBorder(),
                                   ),
-                                  child: Text(
-                                    category,
-                                    style: theme.textTheme.labelSmall?.copyWith(
-                                      color: colors.onSurface,
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 9,
+                                      vertical: 3,
+                                    ),
+                                    child: Text(
+                                      category,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: theme.textTheme.labelSmall
+                                          ?.copyWith(color: colors.onSurface),
                                     ),
                                   ),
                                 ),

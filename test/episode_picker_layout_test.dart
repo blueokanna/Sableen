@@ -77,4 +77,36 @@ void main() {
       expect(tester.takeException(), isNull);
     });
   }
+
+  testWidgets('The episode list remains reachable below a tall header', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: theaterTheme(Brightness.light, null, Palette.monet),
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context)
+              .copyWith(textScaler: TextScaler.linear(2)),
+          child: child!,
+        ),
+        home: Scaffold(
+          body: SizedBox(
+            width: 320,
+            height: 170,
+            child: EpisodePicker(
+              drama: drama,
+              current: 0,
+              seasons: [drama, alternative],
+              descriptionFor: (_) => '剧目简介',
+              editionsFor: (_) => [drama, alternative],
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(find.text('第1集'), 100);
+    expect(find.text('第1集').hitTestable(), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
 }
