@@ -209,6 +209,7 @@ void main() {
     expect(library.favorites.value, {'s'});
     expect(find.byType(BottomSheet), findsNothing);
     expect(find.widgetWithText(FilterChip, '收藏'), findsNothing);
+    final editor = tester.state<EditableTextState>(find.byType(EditableText));
     await tester.tap(find.byTooltip('我的收藏'));
     await tester.enterText(find.byType(SearchBar), 'ADVENTURE');
     await tester.pumpAndSettle();
@@ -216,6 +217,10 @@ void main() {
     expect(find.text(comic.title), findsNothing);
     await tester.tap(find.widgetWithText(ChoiceChip, '紅果漫劇'));
     await tester.pumpAndSettle();
+    expect(
+      tester.state<EditableTextState>(find.byType(EditableText)),
+      same(editor),
+    );
     expect(find.text(drama.title), findsNothing);
     expect(find.text('沒有符合的收藏'), findsOneWidget);
   });

@@ -345,9 +345,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       context.zh('红果漫剧', '紅果漫劇'),
     ];
     return CustomScrollView(
-      key: PageStorageKey(
-        history ? 'history' : 'catalog-${filter.name}-$onlyFavorites',
-      ),
+      key: PageStorageKey(history ? 'history' : 'catalog'),
       scrollCacheExtent: const rendering.ScrollCacheExtent.pixels(150),
       slivers: [
         SliverPadding(
@@ -543,11 +541,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     listenable: widget.preferences,
     builder: (context, _) {
       final page = switch (tab) {
-        0 when onlyFavorites => ListenableBuilder(
+        0 => ListenableBuilder(
           listenable: library.favorites,
           builder: (context, _) => _catalog(context, history: false),
         ),
-        0 => _catalog(context, history: false),
         1 => ListenableBuilder(
           listenable: library,
           builder: (context, _) => _catalog(context, history: true),

@@ -90,11 +90,17 @@ async function showAll(page) {
 }
 
 async function searchTitles(page, title) {
+  const clear = page.getByRole('button', {name: '清除搜索', exact: true});
+  if (await clear.isVisible()) {
+    await clear.press('Enter');
+    await clear.waitFor({state: 'hidden'});
+  }
   const input = page.getByRole('searchbox');
   await input.click();
-  await page.keyboard.press('ControlOrMeta+A');
-  await page.keyboard.insertText(title);
-  await page.keyboard.press('Enter');
+  const editor = page.locator('input:focus');
+  await editor.fill(title);
+  await clear.waitFor();
+  await editor.press('Enter');
 }
 
 async function checkOnlineDiscovery(browser, url) {

@@ -50,6 +50,15 @@ Each theater reuses one player and keeps the video widget mounted across episode
 
 Sample Android playback memory in one process on the same device using the same episodes and quality. Run `adb -s SERIAL shell dumpsys meminfo com.blue.sableen` before entering the player, after the first frame, after switching back and forth, and after returning to the theater. Record `TOTAL PSS`, `Native Heap`, and `Graphics` after the same wait at each stage. The player, CENC sessions, and reduced motion have separate regression tests. [Playback integration tests](../integration_test/playback_test.dart) · [Presentation tests](../test/playback_presentation_test.dart)
 
+An API 35 x86‑64 emulator played the first two publisher HLS episodes of *The Lady from the Northeast, Season 3* at 720 dp wide. Both releases decoded 1080 × 1920 video. The table shows process PSS in KiB from one run per release APK on the same device. The playback clock advanced across each in-player sample.
+
+| Version | Catalog | Episode 1 | Episode 2 | Back to episode 1 | Exit to catalog |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1.0.2 | 135713 | 155959 | 152033 | 160173 | 153742 |
+| 1.0.3 (`66acfb4`) | 150819 | 167419 | 168387 | 168337 | 163937 |
+
+In this run the 1.0.3 process used about 16 MiB more PSS during episode 2. The separate CENC fixture test reported `mediacodec` on the API 35 emulator and `d3d11va-copy` on Windows. Handset memory and power consumption require measurements on physical devices.
+
 ## Native CENC
 
 On each encrypted episode and its encrypted renditions, configure the media HTTPS `url`, ciphertext `bytes` and `sha256`, and the publisher’s HTTPS `clearKeyUrl`. Rust reads and deduplicates KIDs from `tenc` and sends a JSON POST with `type` set to `temporary`. The endpoint must return a `keys` array of JWKs with `kty` set to `oct`, using unpadded base64url for `kid` and `k`. [Catalog validation](../rust/src/api/library.rs) · [License exchange](../rust/src/cenc/license.rs)

@@ -50,6 +50,15 @@ adb shell am start -W -n com.blue.sableen/.MainActivity
 
 测量 Android 播放内存时，在同一台设备、同一进程内播放同一组剧集和清晰度。分别在进入前、首帧后、往返切集后和返回剧场后运行 `adb -s SERIAL shell dumpsys meminfo com.blue.sableen`，记录 `TOTAL PSS`、`Native Heap` 和 `Graphics`，并在每个阶段使用相同的等待时间。播放器、CENC 会话及减少动态效果的回归可以单独运行。 [播放集成测试](../integration_test/playback_test.dart) · [布局与手势测试](../test/playback_presentation_test.dart)
 
+在 API 35 x86‑64 模拟器上，以 720 dp 宽度播放片方 HLS《少夫人来自东北3》前两集，两个版本均解码为 1080 × 1920。下表为同一设备上两份 Release APK 各一次的进程总 PSS，单位为 KiB。每个播放采样点都检查了播放钟推进。
+
+| 版本 | 目录 | 第 1 集 | 第 2 集 | 返回第 1 集 | 退出到目录 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1.0.2 | 135713 | 155959 | 152033 | 160173 | 153742 |
+| 1.0.3（`66acfb4`） | 150819 | 167419 | 168387 | 168337 | 163937 |
+
+这次采样中，1.0.3 播放第 2 集的 PSS 高出约 16 MiB。独立的 CENC 样片测试中，API 35 模拟器的 `hwdec-current` 为 `mediacodec`，Windows 为 `d3d11va-copy`。模拟器数据无法推断手机芯片上的内存或功耗。
+
 ## 原生 CENC
 
 在剧单分集及相应加密清晰度记录中配置媒体 HTTPS `url`、字节数 `bytes`、密文 `sha256` 和片方 HTTPS `clearKeyUrl`。Rust 从 `tenc` 读取并去重 KID，向端点提交 `type` 为 `temporary` 的 JSON POST。授权端点需返回 `keys` 数组，元素为 `kty` 等于 `oct` 的 JWK，`kid` 和 `k` 使用无填充 base64url。[剧单验证](../rust/src/api/library.rs) · [授权实现](../rust/src/cenc/license.rs)
