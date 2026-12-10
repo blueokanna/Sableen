@@ -12,6 +12,7 @@ import 'src/rust/api/library.dart';
 import 'src/rust/api/theater.dart';
 import 'episode_media.dart';
 import 'publisher_sources.dart';
+import 'search.dart';
 import 'series_cache.dart';
 
 enum Publisher { hongguo, comic }
@@ -38,6 +39,8 @@ class Library extends ChangeNotifier {
   List<String> _popular = const [];
   int? chartsUpdated;
   Future<bool>? _refreshingCharts;
+  final _catalogChanges = ValueNotifier(0);
+  Listenable get catalogChanges => _catalogChanges;
   bool isOnlineTitle(String id) =>
       _online.containsKey(id) && !posters.containsKey(id);
   String? descriptionFor(Drama drama) =>
@@ -73,8 +76,15 @@ class Library extends ChangeNotifier {
   final _hydratedAt = <String, int>{};
   Future<void> _seriesWrites = Future.value();
   bool _seriesWriteQueued = false;
+  final _searchCache = <String, ({int at, List<String> ids})>{};
   String catalogId(String id) => _catalogIds[id] ?? id;
-  bool isHydratedSeries(String id) => _hydratedSeries.contains(id);
+  static final _hongguoSeriesId = RegExp(r'^\d{4,30}$');
+
+  bool canLoadEpisodes(Drama drama) =>
+      !kIsWeb &&
+      publishers.containsKey(drama.id) &&
+      catalogId(drama.id) == drama.id &&
+      _hongguoSeriesId.hasMatch(drama.id);
 
   /// Cached app episode lists are refreshed after half a day. A missing or
   /// future timestamp is treated as stale so clock changes cannot pin an old
@@ -88,7 +98,10 @@ class Library extends ChangeNotifier {
   }
 
   List<Drama> editionsFor(Drama drama) =>
-      _editions[catalogId(drama.id)] ?? [drama];
+      _editions[catalogId(drama.id)]
+          ?.map((edition) => byId[edition.id] ?? edition)
+          .toList(growable: false) ??
+      [drama];
   Drama guestEdition(Drama drama) {
     if (drama.fullEpisodes.isNotEmpty ||
         drama.episodes.any((e) => e.playsHongguoApp)) {
@@ -98,6 +111,58 @@ class Library extends ChangeNotifier {
             .where((d) => d.fullEpisodes.isNotEmpty)
             .firstOrNull ??
         drama;
+  }
+
+  List<Drama> localSearch(String keyword) =>
+      rankSearchResults(keyword, byId.values, descriptionOf: descriptionFor);
+
+  /// Uses the public keyword index when the query is long enough to benefit
+  /// from it. Results are folded into the same catalog entries as the charts,
+  /// so a searched title opens with the normal episode lookup.
+  Future<List<Drama>> searchOnline(String keyword) async {
+    final query = keyword.trim();
+    if (query.runes.length < 2) return localSearch(query);
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    final cached = _searchCache[query];
+    if (cached != null && now - cached.at < 60) {
+      final items = [for (final id in cached.ids) ?byId[id]];
+      if (items.isNotEmpty) return items;
+    }
+    final payload = await loadPublicSearch(query, 1);
+    final result = await decodePublicSearch(json: payload);
+    final titles = [...result.titles];
+    if (result.pages > 1) {
+      final last = min(result.pages, 5);
+      final extra = await Future.wait([
+        for (var page = 2; page <= last; page++)
+          () async {
+            try {
+              final json = await loadPublicSearch(query, page);
+              return (await decodePublicSearch(json: json)).titles;
+            } catch (_) {
+              return const <PublicTitle>[];
+            }
+          }(),
+      ]);
+      for (final page in extra) {
+        titles.addAll(page);
+      }
+    }
+    _addOnlineTitles(titles);
+    _catalogChanges.value++;
+    final ranked = rankSearchResults(
+      query,
+      byId.values,
+      descriptionOf: descriptionFor,
+    );
+    _searchCache[query] = (
+      at: now,
+      ids: [for (final drama in ranked) drama.id],
+    );
+    while (_searchCache.length > 20) {
+      _searchCache.remove(_searchCache.keys.first);
+    }
+    return ranked;
   }
 
   /// Replaces one title after its complete app episode list has been fetched.
@@ -113,6 +178,7 @@ class Library extends ChangeNotifier {
       for (final item in downloadCatalog) item.id == drama.id ? drama : item,
     ];
     unawaited(_persistHydrated());
+    _catalogChanges.value++;
     notifyListeners();
   }
 
@@ -158,7 +224,7 @@ class Library extends ChangeNotifier {
         final drama = record.forPlayback(
           renditions,
           supportsCenc: !kIsWeb,
-          hongguoSeries: !kIsWeb && category == Publisher.hongguo,
+          hongguoSeries: !kIsWeb,
           supplemental: bySeries[record.id]?.episodes ?? const [],
         );
         if (record.episodes.any(
@@ -166,11 +232,7 @@ class Library extends ChangeNotifier {
               e.isPreview && drama.fullEpisodes.any((full) => full.id == e.id),
         )) {
           previousCuts.add(
-            record.forPlayback(
-              renditions,
-              supportsCenc: !kIsWeb,
-              hongguoSeries: !kIsWeb && category == Publisher.hongguo,
-            ),
+            record.forPlayback(renditions, supportsCenc: !kIsWeb),
           );
         }
         if (titles.containsKey(drama.id)) {
@@ -317,6 +379,7 @@ class Library extends ChangeNotifier {
   }
 
   void _applyCharts(PublicCharts charts) {
+    _searchCache.clear();
     chartsUpdated = charts.updated;
     _descriptions = {
       for (final title in charts.titles) title.id: ?title.description,
@@ -331,6 +394,7 @@ class Library extends ChangeNotifier {
       publishers.remove(id);
     }
     _addOnlineTitles(charts.titles);
+    _catalogChanges.value++;
   }
 
   void _addOnlineTitles(List<PublicTitle> titles) {

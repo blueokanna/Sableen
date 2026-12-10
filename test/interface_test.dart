@@ -11,8 +11,10 @@ import 'package:sableen/home.dart';
 import 'package:sableen/library.dart';
 import 'package:sableen/playback_shortcuts.dart';
 import 'package:sableen/preferences.dart';
+import 'package:sableen/src/rust/api/discovery.dart'
+    show PublicSearch, PublicTitle;
 import 'package:sableen/src/rust/api/library.dart'
-    show Candidate, Drama, Progress;
+    show Candidate, Drama, Episode, Progress;
 import 'package:sableen/src/rust/api/theater.dart'
     show DanmakuCue, SearchHistoryAction;
 import 'package:sableen/src/rust/frb_generated.dart';
@@ -40,6 +42,39 @@ class _Disk extends Fake implements SharedPreferencesAsync {
 
 class _DiscoveryApi extends Fake implements RustLibApi {
   final packed = <List<Progress>>[];
+  String? searchQuery;
+
+  @override
+  Future<String> crateApiDiscoveryFetchPublicSearch({
+    required String query,
+    required int page,
+  }) async {
+    searchQuery = '$query:$page';
+    return '{}';
+  }
+
+  @override
+  Future<PublicSearch> crateApiDiscoveryDecodePublicSearch({
+    required String json,
+  }) async => const PublicSearch(
+    query: '我只想当纨绔',
+    page: 1,
+    total: 1,
+    pages: 1,
+    hasMore: false,
+    titles: [
+      PublicTitle(
+        id: '7692348059732151321',
+        title: '我只想当纨绔，却成一代权臣',
+        tags: ['古装', '权谋'],
+        cover: null,
+        description: '权谋逆袭',
+        episodeCount: 488,
+        guestKeys: [],
+        comic: false,
+      ),
+    ],
+  );
 
   @override
   Future<Uint8List> crateApiLibraryPackHistory({
@@ -88,6 +123,111 @@ class _DiscoveryApi extends Fake implements RustLibApi {
 void main() {
   final api = _DiscoveryApi();
   setUpAll(() => RustLib.initMock(api: api));
+
+  testWidgets(
+    'Motion keeps the active editor mounted and honors reduced motion',
+    (tester) async {
+      Future<void> show({required bool reduced}) => tester.pumpWidget(
+        MaterialApp(
+          key: ValueKey(reduced),
+          home: MediaQuery(
+            data: MediaQueryData(disableAnimations: reduced),
+            child: const Scaffold(
+              body: MotionIn(from: Offset(0, 16), child: TextField()),
+            ),
+          ),
+        ),
+      );
+
+      final editor = find.byType(EditableText);
+      await show(reduced: false);
+      final active = tester.state<EditableTextState>(editor);
+      final start = tester.getTopLeft(editor).dy;
+      await tester.pump(const Duration(milliseconds: 80));
+      final moving = tester.getTopLeft(editor).dy;
+      await tester.pumpAndSettle();
+      final settled = tester.getTopLeft(editor).dy;
+      expect(moving, lessThan(start));
+      expect(moving, greaterThan(settled));
+      expect(tester.state<EditableTextState>(editor), same(active));
+
+      await show(reduced: true);
+      expect(tester.getTopLeft(editor).dy, settled);
+    },
+  );
+
+  testWidgets(
+    'A chart title updates from episode lookup to on-demand playback',
+    (tester) async {
+      const title = Drama(
+        id: '7706110640078736408',
+        title: '热榜漫剧',
+        tags: ['漫剧'],
+        episodeCount: 1,
+        episodes: [],
+      );
+      const episode = Episode(id: '7706112726304558105', title: '第1集', url: '');
+      final disk = _Disk();
+      final library = Library(disk)
+        ..dramas = const [title]
+        ..byId = {title.id: title}
+        ..publishers = {title.id: Publisher.comic};
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: theaterTheme(Brightness.light, null, Palette.monet),
+          home: Home(library: library, preferences: Preferences(disk)),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('打开加载分集'), findsOneWidget);
+      expect(find.text('暂无片源'), findsNothing);
+
+      library.adopt(
+        Drama(
+          id: title.id,
+          title: title.title,
+          tags: title.tags,
+          episodeCount: title.episodeCount,
+          publishedIds: [episode.id],
+          episodes: [episode],
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('按需播放 1 集'), findsOneWidget);
+      expect(find.text('打开加载分集'), findsNothing);
+    },
+  );
+
+  test('Remote search adds a keyword title to the local catalog', () async {
+    final library = Library(_Disk());
+    final results = await library.searchOnline('我只想当纨绔');
+    expect(api.searchQuery, '我只想当纨绔:1');
+    expect(results.first.title, '我只想当纨绔，却成一代权臣');
+    expect(library.byId['7692348059732151321']?.episodeCount, 488);
+  });
+
+  testWidgets('The theater gives the search keyboard its own space', (
+    tester,
+  ) async {
+    final disk = _Disk();
+    addTearDown(tester.view.resetViewInsets);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Home(library: Library(disk), preferences: Preferences(disk)),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(TheaterNavigation), findsOneWidget);
+
+    tester.view.viewInsets = const FakeViewPadding(bottom: 300);
+    await tester.pumpAndSettle();
+    expect(find.byType(SearchBar), findsOneWidget);
+    expect(find.byType(TheaterNavigation), findsNothing);
+
+    tester.view.resetViewInsets();
+    await tester.pumpAndSettle();
+    expect(find.byType(TheaterNavigation), findsOneWidget);
+  });
 
   test('Progress writes coalesce the latest snapshot and persist a subsequent clear', () async {
     final library = Library(_Disk());

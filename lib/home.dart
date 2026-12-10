@@ -38,8 +38,14 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   List<String> _allOrder = const [];
   final search = TextEditingController();
   String query = '';
+  List<Drama>? searchResults;
+  bool searchLoading = false;
+  bool searchFailed = false;
+  int _searchGeneration = 0;
+  Timer? searchTimer;
   Future<List<Drama>>? ranked;
   bool enteringTheater = false;
+  String? loadingSeries;
   bool refreshing = false;
   bool refreshFailed = false;
   Timer? chartTimer;
@@ -71,6 +77,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   @override
   void dispose() {
     chartTimer?.cancel();
+    searchTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     search.dispose();
     super.dispose();
@@ -108,17 +115,96 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     }
   }
 
+  void _searchChanged(String value) {
+    final keyword = value.trim();
+    searchTimer?.cancel();
+    final generation = ++_searchGeneration;
+    setState(() {
+      query = keyword.toLowerCase();
+      searchFailed = false;
+      if (keyword.isEmpty) {
+        searchResults = null;
+        searchLoading = false;
+      } else {
+        searchResults = library.localSearch(keyword);
+        searchLoading = keyword.runes.length >= 2;
+      }
+    });
+    if (keyword.runes.length >= 2) {
+      searchTimer = Timer(
+        const Duration(milliseconds: 260),
+        () => unawaited(_runSearch(keyword, generation)),
+      );
+    }
+  }
+
+  Future<void> _runSearch(String keyword, int generation) async {
+    try {
+      final results = await library
+          .searchOnline(keyword)
+          .timeout(const Duration(seconds: 12));
+      if (!mounted ||
+          generation != _searchGeneration ||
+          query != keyword.toLowerCase()) {
+        return;
+      }
+      setState(() {
+        searchResults = results;
+        searchLoading = false;
+        searchFailed = false;
+      });
+    } catch (_) {
+      if (!mounted || generation != _searchGeneration) return;
+      setState(() {
+        searchLoading = false;
+        searchFailed = true;
+      });
+    }
+  }
+
   void _submitSearch(String value) {
     final keyword = value.trim();
     search.text = keyword;
-    setState(() => query = keyword.toLowerCase());
     FocusManager.instance.primaryFocus?.unfocus();
     unawaited(_changeSearches(SearchHistoryAction.add, keyword));
+    searchTimer?.cancel();
+    final generation = ++_searchGeneration;
+    setState(() {
+      query = keyword.toLowerCase();
+      searchFailed = false;
+      searchResults = keyword.isEmpty ? null : library.localSearch(keyword);
+      searchLoading = keyword.isNotEmpty;
+    });
+    if (keyword.isNotEmpty) unawaited(_runSearch(keyword, generation));
+  }
+
+  void _clearSearch() {
+    searchTimer?.cancel();
+    _searchGeneration++;
+    search.clear();
+    setState(() {
+      query = '';
+      searchResults = null;
+      searchLoading = false;
+      searchFailed = false;
+    });
+  }
+
+  void _retrySearch() {
+    final keyword = search.text.trim();
+    if (keyword.isEmpty) return;
+    final generation = ++_searchGeneration;
+    setState(() {
+      searchLoading = true;
+      searchFailed = false;
+    });
+    unawaited(_runSearch(keyword, generation));
   }
 
   Future<void> _showSearches() async {
     final selected = await showDialog<String>(
       context: context,
+      animationStyle: TheaterMotion.panel(context),
       builder: (context) => ValueListenableBuilder<List<String>>(
         valueListenable: library.recentSearches,
         builder: (context, items, _) => AlertDialog(
@@ -190,24 +276,16 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     if (enteringTheater) return;
     enteringTheater = true;
     try {
-      if (!kIsWeb &&
-          RegExp(r'^\d{4,30}$').hasMatch(drama.id) &&
-          library.catalogId(drama.id) == drama.id &&
+      if (!preferOffline &&
+          library.canLoadEpisodes(drama) &&
           drama.fullEpisodes.isEmpty &&
-          (!library.isHydratedSeries(drama.id) ||
-              library.shouldRefreshSeries(drama.id))) {
+          library.shouldRefreshSeries(drama.id)) {
         final messenger = ScaffoldMessenger.of(context);
-        messenger.showSnackBar(
-          SnackBar(
-            content: Text(context.zh('正在加载分集…', '正在載入分集…')),
-            duration: const Duration(seconds: 20),
-          ),
-        );
+        setState(() => loadingSeries = drama.id);
         final keep = selected?.id;
         try {
           drama = await hydrateHongguoSeries(drama);
           if (!mounted) return;
-          messenger.hideCurrentSnackBar();
           library.adopt(drama);
           selected = keep == null
               ? null
@@ -216,9 +294,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                     .firstOrNull;
         } catch (_) {
           if (!mounted) return;
-          messenger.hideCurrentSnackBar();
           final cached = drama.episodes.any(
-            (episode) => episode.isFullLength || episode.playsHongguoApp,
+            (episode) =>
+                episode.isFullLength ||
+                episode.isPreview ||
+                episode.playsHongguoApp,
           );
           if (!cached) {
             messenger.showSnackBar(
@@ -233,6 +313,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               content: Text(context.zh('分集刷新失败，使用已缓存版本', '分集重新整理失敗，使用已快取版本')),
             ),
           );
+        } finally {
+          if (mounted) setState(() => loadingSeries = null);
         }
       }
       var episode = drama.startingIndex(
@@ -304,6 +386,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   Future<void> _clear() async {
     final ok = await showDialog<bool>(
       context: context,
+      animationStyle: TheaterMotion.panel(context),
       builder: (ctx) => AlertDialog(
         title: Text(ctx.zh('清空观看历史？', '清空觀看歷史？')),
         actions: [
@@ -324,21 +407,23 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     }
   }
 
-  List<Drama> _results(Iterable<Drama> titles) => titles
-      .where((d) {
-        final origin = library.publishers[d.id];
-        if (filter == _Filter.live && origin != Publisher.hongguo ||
-            filter == _Filter.comic && origin != Publisher.comic) {
-          return false;
-        }
-        if (onlyFavorites && !library.favorites.value.contains(d.id)) {
-          return false;
-        }
-        return query.isEmpty ||
-            d.title.toLowerCase().contains(query) ||
-            d.tags.any((tag) => tag.toLowerCase().contains(query));
-      })
-      .toList(growable: false);
+  List<Drama> _results(Iterable<Drama> titles, {bool matchQuery = true}) =>
+      titles
+          .where((d) {
+            final origin = library.publishers[d.id];
+            if (filter == _Filter.live && origin != Publisher.hongguo ||
+                filter == _Filter.comic && origin != Publisher.comic) {
+              return false;
+            }
+            if (onlyFavorites && !library.favorites.value.contains(d.id)) {
+              return false;
+            }
+            return !matchQuery ||
+                query.isEmpty ||
+                d.title.toLowerCase().contains(query) ||
+                d.tags.any((tag) => tag.toLowerCase().contains(query));
+          })
+          .toList(growable: false);
 
   Widget _catalog(BuildContext context, {required bool history}) {
     final seen = <String>{};
@@ -348,17 +433,14 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       controller: search,
       leading: const Icon(Icons.search_rounded),
       hintText: context.zh('搜索剧名或题材', '搜尋劇名或題材'),
-      onChanged: (s) => setState(() => query = s.trim().toLowerCase()),
+      onChanged: _searchChanged,
       onSubmitted: _submitSearch,
       trailing: [
         if (query.isNotEmpty)
           IconButton(
             tooltip: context.zh('清除搜索', '清除搜尋'),
             icon: const Icon(Icons.close_rounded),
-            onPressed: () {
-              search.clear();
-              setState(() => query = '');
-            },
+            onPressed: _clearSearch,
           ),
         IconButton(
           tooltip: context.zh('最近搜索', '最近搜尋'),
@@ -372,6 +454,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       columns: widget.preferences.columns,
       titles: items,
       history: history,
+      loadingSeries: loadingSeries,
       onOpen: (drama, poster, episode) {
         if (!history && query.isNotEmpty) {
           unawaited(_changeSearches(SearchHistoryAction.add, search.text));
@@ -382,6 +465,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           ? context.zh('还没有观看记录', '還沒有觀看紀錄')
           : onlyFavorites
           ? context.zh('没有匹配的收藏', '沒有符合的收藏')
+          : query.isNotEmpty
+          ? context.zh('没有找到相关剧目', '沒有找到相關劇目')
           : context.zh('没有匹配的剧目', '沒有符合的劇目'),
     );
     final labels = [
@@ -518,6 +603,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                     children: [
                       for (final item in _Filter.values)
                         ChoiceChip(
+                          chipAnimationStyle: TheaterMotion.chip(context),
                           materialTapTargetSize: MaterialTapTargetSize.padded,
                           padding: const EdgeInsets.symmetric(
                             horizontal: 6,
@@ -541,6 +627,35 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               ),
             ),
           ),
+        if (query.isNotEmpty && searchLoading)
+          const SliverToBoxAdapter(
+            child: Padding(
+              padding: EdgeInsets.symmetric(horizontal: 18),
+              child: LinearProgressIndicator(minHeight: 2),
+            ),
+          ),
+        if (query.isNotEmpty && searchFailed)
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 6, 16, 0),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      context.zh('网络搜索暂不可用，显示本机结果', '網路搜尋暫不可用，顯示本機結果'),
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: _retrySearch,
+                    child: Text(context.zh('重试', '重試')),
+                  ),
+                ],
+              ),
+            ),
+          ),
         SliverPadding(
           padding: EdgeInsets.fromLTRB(insets, 0, insets, 110),
           sliver: history
@@ -548,6 +663,13 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                   for (final p in library.history)
                     if (seen.add(p.drama)) ?library.byId[p.drama],
                 ])
+              : query.isNotEmpty
+              ? shelf(
+                  _results([
+                    for (final drama in searchResults ?? const <Drama>[])
+                      library.byId[drama.id] ?? drama,
+                  ], matchQuery: false),
+                )
               : filter == _Filter.recommended && query.isEmpty && !onlyFavorites
               ? FutureBuilder<List<Drama>>(
                   future: ranked,
@@ -567,7 +689,13 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                         child: Center(child: CircularProgressIndicator()),
                       );
                     }
-                    return shelf(_results(snapshot.requireData));
+                    return shelf(
+                      _results(
+                        snapshot.requireData.map(
+                          (drama) => library.byId[drama.id] ?? drama,
+                        ),
+                      ),
+                    );
                   },
                 )
               : shelf(
@@ -586,9 +714,14 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: widget.preferences,
     builder: (context, _) {
+      final searchKeyboardOpen =
+          tab == 0 && MediaQuery.viewInsetsOf(context).bottom > 0;
       final page = switch (tab) {
         0 => ListenableBuilder(
-          listenable: library.favorites,
+          listenable: Listenable.merge([
+            library.favorites,
+            library.catalogChanges,
+          ]),
           builder: (context, _) => _catalog(context, history: false),
         ),
         1 => ListenableBuilder(
@@ -609,36 +742,34 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                 alignment: Alignment.topCenter,
                 child: ConstrainedBox(
                   constraints: const BoxConstraints(maxWidth: 1060),
-                  child: TweenAnimationBuilder<double>(
+                  child: MotionIn(
                     key: ValueKey(tab),
-                    tween: Tween(begin: 0, end: 1),
-                    duration: motion(context),
-                    curve: fluidCurve,
-                    builder: (context, t, child) => Transform.translate(
-                      offset: Offset(0, 12 * (1 - t)),
-                      child: child,
-                    ),
+                    from: const Offset(0, 16),
                     child: page,
                   ),
                 ),
               ),
-              Align(
-                alignment: Alignment.bottomCenter,
-                child: TheaterNavigation(
-                  mode: widget.preferences.glass,
-                  index: tab,
-                  select: (index) {
-                    if (tab == index) return;
-                    FocusManager.instance.primaryFocus?.unfocus();
-                    setState(() {
-                      tab = index;
-                      if (tab == 0 && filter == _Filter.recommended) {
-                        ranked = library.ranked();
-                      }
-                    });
-                  },
+              if (!searchKeyboardOpen)
+                Align(
+                  alignment: Alignment.bottomCenter,
+                  child: MotionIn(
+                    from: const Offset(0, 12),
+                    child: TheaterNavigation(
+                      mode: widget.preferences.glass,
+                      index: tab,
+                      select: (index) {
+                        if (tab == index) return;
+                        FocusManager.instance.primaryFocus?.unfocus();
+                        setState(() {
+                          tab = index;
+                          if (tab == 0 && filter == _Filter.recommended) {
+                            ranked = library.ranked();
+                          }
+                        });
+                      },
+                    ),
+                  ),
                 ),
-              ),
             ],
           ),
         ),

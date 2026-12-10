@@ -26,7 +26,7 @@ The screenshots below show locally built Windows and Android applications.
 
 | Feature | Behavior |
 | --- | --- |
-| Catalog and search | All shuffles the catalog and offers a new order on demand. For You uses local watch time, genres and recency. Open favorites from the upper-right corner and search by title or genre. Cached charts and the bundled catalog are available when live requests fail. |
+| Catalog and search | All shuffles the catalog and offers a new order on demand. For You uses local watch time, genres and recency. Search matches the bundled catalog and the public keyword index, including title prefixes, continuous keywords, genres and near typos. Local results appear while typing; remote results merge after a short pause. Cached charts and the bundled catalog remain available when live requests fail. |
 | Episode selection and resume | Browse episodes in release order with preview availability and progress. Switch between seasons or editions. Consecutive full episodes autoplay. |
 | Playback controls | Seek, change speed or available renditions, adjust picture fit, use fullscreen and enter picture-in-picture on supported devices. Import time-stamped comments for the current episode and adjust row count, speed and opacity. |
 | Local records | Retains up to 512 episode history entries and ten recent searches. Progress is recorded by title, edition and episode. |

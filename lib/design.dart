@@ -26,9 +26,98 @@ extension ChineseText on BuildContext {
       : simplified;
 }
 
-Duration motion(BuildContext context) =>
-    MediaQuery.disableAnimationsOf(context) ? Duration.zero : Durations.medium2;
-const fluidCurve = Easing.emphasizedDecelerate;
+abstract final class TheaterMotion {
+  static const enter = Easing.emphasizedDecelerate;
+  static const exit = Easing.emphasizedAccelerate;
+
+  static Duration duration(
+    BuildContext context, [
+    Duration normal = Durations.medium2,
+  ]) => MediaQuery.disableAnimationsOf(context) ? Duration.zero : normal;
+
+  static AnimationStyle panel(BuildContext context) =>
+      MediaQuery.disableAnimationsOf(context)
+      ? AnimationStyle.noAnimation
+      : const AnimationStyle(
+          duration: Durations.medium4,
+          reverseDuration: Durations.short4,
+          curve: enter,
+          reverseCurve: exit,
+        );
+
+  static ChipAnimationStyle chip(BuildContext context) => ChipAnimationStyle(
+    selectAnimation: AnimationStyle(
+      duration: duration(context, Durations.short4),
+      reverseDuration: duration(context, Durations.short3),
+    ),
+  );
+}
+
+/// Slides arriving content while keeping its subtree mounted.
+class MotionIn extends StatelessWidget {
+  const MotionIn({super.key, required this.from, required this.child});
+
+  final Offset from;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final duration = TheaterMotion.duration(context);
+    return TweenAnimationBuilder<Offset>(
+      tween: Tween(
+        begin: duration == Duration.zero ? Offset.zero : from,
+        end: Offset.zero,
+      ),
+      duration: duration,
+      curve: TheaterMotion.enter,
+      child: child,
+      builder: (_, offset, child) => Transform.translate(
+        offset: duration == Duration.zero ? Offset.zero : offset,
+        child: child,
+      ),
+    );
+  }
+}
+
+ButtonStyle glassIconStyle(
+  BuildContext context, {
+  Color? background,
+  Color? foreground,
+}) {
+  final colors = Theme.of(context).colorScheme;
+  return IconButton.styleFrom(
+    backgroundColor:
+        background ?? colors.surfaceContainerHigh.withValues(alpha: .84),
+    foregroundColor: foreground ?? colors.onSurface,
+    minimumSize: const Size(42, 42),
+    maximumSize: const Size(42, 42),
+    padding: EdgeInsets.zero,
+    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+    visualDensity: VisualDensity.compact,
+    shape: const CircleBorder(),
+  );
+}
+
+Widget playerActionButton(
+  BuildContext context, {
+  required Widget icon,
+  String? tooltip,
+  VoidCallback? onPressed,
+  bool selected = false,
+  Color? background,
+  Color? foreground,
+}) => IconButton(
+  tooltip: tooltip,
+  onPressed: onPressed,
+  isSelected: selected,
+  iconSize: 20,
+  icon: icon,
+  style: glassIconStyle(
+    context,
+    background: background,
+    foreground: foreground,
+  ),
+);
 
 void selectionFeedback() {
   if (!kIsWeb &&
@@ -69,7 +158,9 @@ ThemeData theaterTheme(
     pageTransitionsTheme: PageTransitionsTheme(
       builders: {
         for (final platform in TargetPlatform.values)
-          platform: const FadeForwardsPageTransitionsBuilder(),
+          platform: platform == TargetPlatform.android
+              ? const PredictiveBackPageTransitionsBuilder()
+              : const FadeForwardsPageTransitionsBuilder(),
       },
     ),
     filledButtonTheme: FilledButtonThemeData(

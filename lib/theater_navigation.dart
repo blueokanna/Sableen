@@ -85,7 +85,7 @@ class TheaterNavigation extends StatelessWidget {
           surfaceTintColor: Colors.transparent,
           shadowColor: Colors.transparent,
           elevation: 0,
-          animationDuration: motion(context),
+          animationDuration: TheaterMotion.duration(context),
           destinations: [
             for (final (title, icon, active) in [
               (
@@ -158,8 +158,8 @@ class TheaterNavigation extends StatelessWidget {
                 ? colors.outlineVariant
                 : colors.shadow.withValues(alpha: dark ? .3 : .18),
           ),
-          child: ClipPath(
-            clipper: const ShapeBorderClipper(shape: StadiumBorder()),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(999),
             child: opaque
                 ? controls
                 : BackdropFilter(

@@ -11,6 +11,15 @@ Future<String> loadPublicCharts() async {
   return _publicJson('api/discovery', limit: 2 << 20);
 }
 
+Future<String> loadPublicSearch(String query, int page) async {
+  if (!kIsWeb) return fetchPublicSearch(query: query, page: page);
+  return _publicJson(
+    'api/search',
+    limit: 2 << 20,
+    query: {'query': query, 'page': '$page'},
+  );
+}
+
 Future<List<PublicCastMember>> loadPublicCast(String id) async {
   final payload = kIsWeb
       ? await _publicJson('api/series/$id/cast', limit: 32 << 10)
@@ -18,8 +27,13 @@ Future<List<PublicCastMember>> loadPublicCast(String id) async {
   return decodePublicCast(json: payload);
 }
 
-Future<String> _publicJson(String path, {required int limit}) async {
-  final endpoint = Uri.base.resolve(path);
+Future<String> _publicJson(
+  String path, {
+  required int limit,
+  Map<String, String>? query,
+}) async {
+  var endpoint = Uri.base.resolve(path);
+  if (query != null) endpoint = endpoint.replace(queryParameters: query);
   final client = http.Client();
   try {
     return await (() async {

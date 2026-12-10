@@ -8,7 +8,7 @@ import '../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `valid_credit`, `valid_id`, `valid_key`, `valid_title`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `fmt`, `fmt`, `nextdecode_into`, `nextdecode_into`, `nextdecode_into`, `nextencode`, `nextencode`, `nextencode`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `fmt`, `fmt`, `fmt`, `nextdecode_into`, `nextdecode_into`, `nextdecode_into`, `nextdecode_into`, `nextencode`, `nextencode`, `nextencode`, `nextencode`
 
 Future<List<PublicCastMember>> decodePublicCast({required String json}) =>
     RustLib.instance.api.crateApiDiscoveryDecodePublicCast(json: json);
@@ -16,11 +16,20 @@ Future<List<PublicCastMember>> decodePublicCast({required String json}) =>
 Future<PublicCharts> decodePublicCharts({required String json}) =>
     RustLib.instance.api.crateApiDiscoveryDecodePublicCharts(json: json);
 
+Future<PublicSearch> decodePublicSearch({required String json}) =>
+    RustLib.instance.api.crateApiDiscoveryDecodePublicSearch(json: json);
+
 Future<String> fetchPublicCharts() =>
     RustLib.instance.api.crateApiDiscoveryFetchPublicCharts();
 
 Future<String> fetchPublicCast({required String id}) =>
     RustLib.instance.api.crateApiDiscoveryFetchPublicCast(id: id);
+
+Future<String> fetchPublicSearch({required String query, required int page}) =>
+    RustLib.instance.api.crateApiDiscoveryFetchPublicSearch(
+      query: query,
+      page: page,
+    );
 
 class PublicCastMember {
   final String id;
@@ -61,6 +70,45 @@ class PublicCharts {
       other is PublicCharts &&
           runtimeType == other.runtimeType &&
           updated == other.updated &&
+          titles == other.titles;
+}
+
+class PublicSearch {
+  final String query;
+  final int page;
+  final int total;
+  final int pages;
+  final bool hasMore;
+  final List<PublicTitle> titles;
+
+  const PublicSearch({
+    required this.query,
+    required this.page,
+    required this.total,
+    required this.pages,
+    required this.hasMore,
+    required this.titles,
+  });
+
+  @override
+  int get hashCode =>
+      query.hashCode ^
+      page.hashCode ^
+      total.hashCode ^
+      pages.hashCode ^
+      hasMore.hashCode ^
+      titles.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is PublicSearch &&
+          runtimeType == other.runtimeType &&
+          query == other.query &&
+          page == other.page &&
+          total == other.total &&
+          pages == other.pages &&
+          hasMore == other.hasMore &&
           titles == other.titles;
 }
 

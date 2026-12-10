@@ -26,6 +26,16 @@ pub struct PublicCharts {
     pub titles: Vec<PublicTitle>,
 }
 
+#[derive(Clone, Debug, NsonDeserialize, NsonSerialize)]
+pub struct PublicSearch {
+    pub query: String,
+    pub page: u32,
+    pub total: u32,
+    pub pages: u32,
+    pub has_more: bool,
+    pub titles: Vec<PublicTitle>,
+}
+
 #[derive(NsonDeserialize, NsonSerialize)]
 pub struct PublicCastMember {
     pub id: String,
@@ -119,15 +129,39 @@ pub fn decode_public_charts(json: String) -> Result<PublicCharts, String> {
     Ok(charts)
 }
 
+pub fn decode_public_search(json: String) -> Result<PublicSearch, String> {
+    if json.len() > MAX_RESPONSE {
+        return Err("search size".into());
+    }
+    let search: PublicSearch = nextjson::from_str(&json).map_err(|_| "search JSON")?;
+    let mut ids = HashSet::new();
+    if search.query.trim().is_empty()
+        || search.query.chars().count() > 80
+        || !(1..=50).contains(&search.page)
+        || search.titles.len() > MAX_TITLES
+        || !search
+            .titles
+            .iter()
+            .all(|title| valid_title(title) && ids.insert(title.id.as_str()))
+    {
+        return Err("search titles".into());
+    }
+    Ok(search)
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 mod official {
     use super::*;
     use courierust::courierust_client::Client;
+    use courierust::courierust_http::method::Method;
     use nextjson::{Decoder, Value};
     use std::sync::Mutex;
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+    use url::Url;
 
     const ORIGIN: &str = "https://hongguoduanju.com";
+    const SEARCH_ENDPOINT: &str = "https://hongguoduanju.com/api/search/result";
+    const SEARCH_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36";
     const MAX_PAGES: u32 = 5;
     static CACHE: Mutex<Option<(Instant, String)>> = Mutex::new(None);
     fn slug(comic: bool) -> &'static str {
@@ -326,6 +360,192 @@ mod official {
         Ok(json)
     }
 
+    fn text(value: &Value, key: &str) -> Option<String> {
+        value
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned)
+    }
+
+    fn number(value: Option<&Value>) -> Option<u64> {
+        value.and_then(|value| {
+            value
+                .as_u64()
+                .or_else(|| value.as_str().and_then(|text| text.trim().parse().ok()))
+        })
+    }
+
+    fn plain_text(value: &str) -> String {
+        let mut text = String::with_capacity(value.len());
+        let mut tag = false;
+        for ch in value.chars() {
+            match ch {
+                '<' => tag = true,
+                '>' => tag = false,
+                _ if !tag => text.push(ch),
+                _ => {}
+            }
+        }
+        text.replace("&nbsp;", " ")
+            .replace("&amp;", "&")
+            .replace("&quot;", "\"")
+            .replace("&#39;", "'")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    fn tags(value: &Value) -> Vec<String> {
+        let mut tags = Vec::new();
+        for item in value
+            .get("category_list")
+            .or_else(|| value.get("tags"))
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let label = item
+                .as_str()
+                .map(str::to_owned)
+                .or_else(|| text(item, "name"))
+                .or_else(|| text(item, "tag_name"))
+                .map(|tag| tag.trim().to_owned())
+                .filter(|tag| !tag.is_empty() && tag.len() <= 72);
+            if let Some(label) = label
+                && !tags.iter().any(|previous| previous == &label)
+            {
+                tags.push(label);
+            }
+            if tags.len() == 12 {
+                break;
+            }
+        }
+        tags
+    }
+
+    fn episode_count(video: &Value) -> Option<u32> {
+        number(video.get("episode_cnt"))
+            .or_else(|| number(video.get("episode_count")))
+            .and_then(|value| u32::try_from(value).ok())
+            .filter(|value| (1..=MAX_EPISODES).contains(value))
+            .or_else(|| {
+                text(video, "episode_right_text")
+                    .and_then(|value| {
+                        value
+                            .chars()
+                            .filter(char::is_ascii_digit)
+                            .collect::<String>()
+                            .parse()
+                            .ok()
+                    })
+                    .filter(|value| (1..=u32::from(MAX_EPISODES)).contains(value))
+            })
+    }
+
+    pub(super) fn parse_search(
+        payload: &[u8],
+        query: &str,
+        page: u32,
+    ) -> Result<PublicSearch, String> {
+        let doc: Value = nextjson::nextdecode(payload).map_err(|_| "search JSON")?;
+        let list = doc
+            .get("searchList")
+            .and_then(Value::as_array)
+            .ok_or("search schema")?;
+        let mut titles = Vec::new();
+        let mut seen = HashSet::new();
+        let mut recognized = 0usize;
+        for item in list {
+            let video = item
+                .get("video_data")
+                .filter(|value| value.as_object().is_some_and(|fields| !fields.is_empty()))
+                .unwrap_or(item);
+            let id = text(video, "series_id")
+                .or_else(|| text(item, "series_id"))
+                .or_else(|| text(item, "keyword"));
+            let title = text(video, "series_title")
+                .or_else(|| text(video, "series_name"))
+                .or_else(|| text(item, "name"));
+            let (Some(id), Some(title)) = (id, title) else {
+                continue;
+            };
+            if !valid_id(&id) || title.is_empty() || !seen.insert(id.clone()) {
+                continue;
+            }
+            recognized += 1;
+            let title = PublicTitle {
+                id,
+                title,
+                tags: tags(video),
+                cover: text(video, "series_cover")
+                    .or_else(|| text(video, "cover"))
+                    .filter(|url| valid_address(url)),
+                description: text(video, "series_intro")
+                    .or_else(|| text(video, "video_desc"))
+                    .map(|value| plain_text(&value))
+                    .filter(|value| !value.is_empty() && value.len() <= 2400),
+                episode_count: episode_count(video),
+                guest_keys: Vec::new(),
+                comic: false,
+            };
+            if valid_title(&title) {
+                titles.push(title);
+            }
+        }
+        if recognized == 0 && !list.is_empty() {
+            return Err("search schema".into());
+        }
+        let total = number(doc.get("totalCount"))
+            .unwrap_or(titles.len() as u64)
+            .min(u64::from(u32::MAX)) as u32;
+        let pages = number(doc.get("totalPages")).unwrap_or(1).min(50) as u32;
+        let page = number(doc.get("pageNum"))
+            .and_then(|value| u32::try_from(value).ok())
+            .filter(|value| *value >= 1)
+            .unwrap_or(page);
+        Ok(PublicSearch {
+            query: query.to_owned(),
+            page,
+            total,
+            pages,
+            has_more: doc
+                .get("hasMore")
+                .and_then(Value::as_bool)
+                .unwrap_or(page < pages),
+            titles,
+        })
+    }
+
+    pub(super) fn fetch_search(query: &str, page: u32) -> Result<String, String> {
+        let mut url = Url::parse(SEARCH_ENDPOINT).map_err(|_| "search URL")?;
+        url.query_pairs_mut()
+            .append_pair("aid", "8662")
+            .append_pair("query", query)
+            .append_pair("page", &page.to_string());
+        let response = crate::http::public_client()
+            .request(url.as_str(), Method::GET)
+            .header("accept", "application/json, text/plain, */*")
+            .header("accept-language", "zh-CN,zh;q=0.9")
+            .header("referer", format!("{ORIGIN}/"))
+            .header("user-agent", SEARCH_UA)
+            .send()
+            .map_err(|error| format!("search request failed ({:?})", error.kind))?;
+        let status = response.status.as_u16();
+        if status != 200 {
+            return Err(format!("search HTTP {status}"));
+        }
+        let body = response
+            .body
+            .collect_limited(MAX_RESPONSE)
+            .map_err(|_| "search response size")?;
+        let search = parse_search(&body, query, page)?;
+        nextjson::to_string(&search).map_err(|_| "search encoding".into())
+    }
+
     pub(super) fn fetch_cast(id: &str) -> Result<String, String> {
         let html = crate::http::read_text(
             &crate::http::public_client(),
@@ -397,9 +617,29 @@ pub fn fetch_public_cast(id: String) -> Result<String, String> {
     }
 }
 
+pub fn fetch_public_search(query: String, page: u32) -> Result<String, String> {
+    let query = query.trim();
+    if query.is_empty()
+        || query.chars().count() > 80
+        || query.chars().any(char::is_control)
+        || !(1..=50).contains(&page)
+    {
+        return Err("invalid search query".into());
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        official::fetch_search(query, page)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (query, page);
+        Err("use the Web discovery server".into())
+    }
+}
+
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
-    use super::official::{parse_cast, parse_page};
+    use super::official::{parse_cast, parse_page, parse_search};
     use super::{PublicCharts, decode_public_charts};
 
     #[test]
@@ -439,6 +679,44 @@ mod tests {
         assert!(titles[1].guest_keys.is_empty());
         assert!(parse_page(html, true, 2).is_none());
         assert!(parse_page(html, false, 1).is_none());
+    }
+
+    #[test]
+    fn public_search_parses_nested_video_data_and_deduplicates() {
+        let payload = r#"{
+          "searchList":[
+            {"doc_type":23,"name":"我只想当纨绔，却成一代权臣","keyword":"7692348059732151321",
+             "video_data":{"series_id":"7692348059732151321","series_title":"我只想当纨绔，却成一代权臣",
+               "series_intro":"<b>权谋</b> 故事","series_cover":"https://p3-novel.byteimg.com/a.webp",
+               "episode_cnt":488,"category_list":[{"name":"古装"},{"name":"权谋"},{"name":"古装"}]}},
+            {"doc_type":23,"name":"重复","video_data":{"series_id":"7692348059732151321","series_title":"重复"}},
+            {"doc_type":1,"name":"搜索建议"}
+          ],
+          "totalCount":"208","pageNum":1,"totalPages":21,"hasMore":true
+        }"#
+        .as_bytes();
+        let search = parse_search(payload, "我只想当纨绔", 1).unwrap();
+        assert_eq!(search.total, 208);
+        assert_eq!(search.pages, 21);
+        assert!(search.has_more);
+        assert_eq!(search.titles.len(), 1);
+        assert_eq!(search.titles[0].tags, ["古装", "权谋"]);
+        assert_eq!(search.titles[0].description.as_deref(), Some("权谋 故事"));
+        assert_eq!(search.titles[0].episode_count, Some(488));
+    }
+
+    #[test]
+    #[ignore = "live Hongguo public search; requires network access"]
+    fn live_public_search_finds_keyword_title() {
+        let json = super::fetch_public_search("我只想当纨绔".into(), 1).unwrap();
+        let search = super::decode_public_search(json).unwrap();
+        assert!(search.total >= 1);
+        assert!(
+            search
+                .titles
+                .iter()
+                .any(|title| title.title.contains("我只想当纨绔"))
+        );
     }
 
     #[test]

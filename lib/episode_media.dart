@@ -2,6 +2,8 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 
 import 'src/rust/api/library.dart';
 
+final _hongguoEpisodeId = RegExp(r'^\d{4,25}$');
+
 String playbackClock(int ms) {
   final seconds = ms ~/ 1000;
   return '${seconds ~/ 60}:${(seconds % 60).toString().padLeft(2, '0')}';
@@ -11,7 +13,7 @@ extension DramaPlayback on Drama {
   Iterable<Episode> get fullEpisodes => episodes.where((e) => e.isFullLength);
 
   int get onDemandCount =>
-      episodes.where((e) => e.playsHongguoApp && !e.isFullLength).length;
+      episodes.where((e) => e.needsHongguoAppStream).length;
 
   Drama forPlayback(
     Map<String, dynamic> renditions, {
@@ -37,6 +39,7 @@ extension DramaPlayback on Drama {
       if (media[e.id]?.isFullLength != true) media[e.id] = e;
     }
     final hongguo =
+        !kIsWeb &&
         supportsCenc &&
         (hongguoSeries || episodes.any((e) => e.playsHongguoApp));
     final playback = <Episode>[];
@@ -50,7 +53,7 @@ extension DramaPlayback on Drama {
               ? playable.withTitle('第${index + 1}集')
               : playable,
         );
-      } else if (hongguo && RegExp(r'^\d{4,25}$').hasMatch(id)) {
+      } else if (hongguo && _hongguoEpisodeId.hasMatch(id)) {
         playback.add(Episode(id: id, title: '第${index + 1}集', url: ''));
       }
     }
@@ -170,7 +173,7 @@ extension EpisodeMedia on Episode {
           uri.host == 'hongguoduanju.com' &&
           uri.path.startsWith('/player/');
     }
-    return url.isEmpty && RegExp(r'^\d{4,25}$').hasMatch(id);
+    return url.isEmpty && _hongguoEpisodeId.hasMatch(id);
   }
 
   /// True only when the anonymous app stream is the right source: a

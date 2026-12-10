@@ -60,7 +60,7 @@ void main() {
       await tester.pump();
       expect(tester.takeException(), isNull);
       expect(find.text('第1集'), findsWidgets);
-      expect(find.text('按需取流'), findsWidgets);
+      expect(find.text('按需播放'), findsWidgets);
       await tester.tap(find.text('FlickReels 90 集'));
       await tester.pumpAndSettle();
       expect(

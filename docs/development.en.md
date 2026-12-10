@@ -42,7 +42,19 @@ adb shell am start -W -n com.blue.sableen/.MainActivity
 
 All shuffles the current catalog. A manual shuffle changes the first title when another is available. Background updates keep the order of surviving titles and append new arrivals. For You uses up to 512 local episode records. Each episode contributes its actual watch time, capped at its duration, divided by its duration plus 60 seconds. Evidence decays with a 21-day half-life. Duplicate episodes contribute their strongest signal once. Each title distributes `ln(1 + total evidence)` across its distinct genres. Candidates rank by average genre affinity with more weight for rare genres. Ties favor chart entries, sampled with weights based on chart position. [Ranking](../rust/src/api/library.rs) · [Regression tests](../rust/src/tests.rs)
 
-## Playback layout and memory
+## Search and playback layout
+
+The search field ranks local `byId` entries immediately: exact title, title prefix, title substring, all query terms, ordered characters, tags and synopsis, then character-bigram similarity for near typos. After a 260 ms pause it requests the public keyword index, merges up to five pages in parallel, and folds results into the same `byId`/`publishers` catalog used by charts, so searched titles share episode lookup and playback. Failed remote lookups keep local results and offer retry. [Ranking](../lib/search.dart) · [Remote search](../rust/src/api/discovery.rs)
+
+Queries and result IDs are cached for 60 seconds, up to 20 entries, and cleared when charts refresh. The public index returns metadata only; episode lists still load when a title is opened.
+
+
+
+Chart cards prompt viewers to open a title to load its episodes when the native client can look them up. The card shows loading in place and updates when the episode list arrives. Cards and episode pickers show verified full episodes, on-demand streams and public previews using the corresponding source labels.
+
+Routes, panels and controls share Material 3 motion parameters. An episode swipe settles from its release position and velocity while the player reuses the video surface. Flutter composites poster transitions and clips navigation blur to the rounded bar. [Motion parameters](../lib/design.dart)
+
+The player keeps Back at the upper left, groups actions into one glass capsule on the right, and bounds the bottom control card with safe-area padding. Top and bottom scrims improve control contrast over the picture. Fit, comments, landscape and picture-in-picture live under More, leaving favorite, download, fullscreen and More as the primary actions. [Player chrome](../lib/playback_chrome.dart) · [Playback screen](../lib/playback.dart)
 
 Vertical swipes switch episodes on handheld devices. When the OS holds the phone in portrait, the player can rotate its own layout and map system insets into the same coordinates. Episode selection opens at the side of viewports at least 900 dp wide. Tablets and desktops expose previous and next buttons, and keyboard users can press `Up` or `Down` to switch episodes, `J` to open the picker, or `F` to toggle fullscreen. With reduced motion enabled, swipes switch episodes without moving the picture. [Playback layout](../lib/playback_chrome.dart) · [Swipe handling](../lib/episode_swipe.dart)
 

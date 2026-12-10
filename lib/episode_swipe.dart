@@ -1,8 +1,7 @@
 import 'dart:math' as math;
 
+import 'package:flutter/physics.dart' show SpringSimulation;
 import 'package:material_ui/material_ui.dart';
-
-import 'design.dart';
 
 /// Adds directional feedback to one mounted video surface.
 class EpisodeSwipe extends StatefulWidget {
@@ -29,9 +28,16 @@ class _EpisodeSwipeState extends State<EpisodeSwipe>
     with SingleTickerProviderStateMixin {
   late final _offset = AnimationController.unbounded(vsync: this);
   double _distance = 0;
+  double _startOffset = 0;
   double _height = 0;
   bool _forward = false;
   bool _backward = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (MediaQuery.disableAnimationsOf(context)) _offset.value = 0;
+  }
 
   @override
   void didUpdateWidget(EpisodeSwipe oldWidget) {
@@ -47,16 +53,22 @@ class _EpisodeSwipeState extends State<EpisodeSwipe>
     super.dispose();
   }
 
-  void _settle({required bool committed}) {
+  void _settle({required bool committed, double velocity = 0}) {
     _distance = 0;
     if (_offset.value == 0) return;
     if (MediaQuery.disableAnimationsOf(context)) {
       _offset.value = 0;
     } else {
-      _offset.animateTo(
-        0,
-        duration: committed ? Durations.short4 : Durations.medium2,
-        curve: fluidCurve,
+      _offset.animateWith(
+        SpringSimulation(
+          committed
+              ? Springs.expressiveFastSpatial
+              : Springs.standardDefaultSpatial,
+          _offset.value,
+          0,
+          velocity.clamp(-1000.0, 1000.0),
+          snapToEnd: true,
+        ),
       );
     }
   }
@@ -67,7 +79,7 @@ class _EpisodeSwipeState extends State<EpisodeSwipe>
     final limit = math.min(_height * .16, 104.0);
     final available = _distance < 0 ? _forward : _backward;
     final fraction = available ? .42 : .14;
-    _offset.value = (_distance * fraction).clamp(-limit, limit);
+    _offset.value = (_startOffset + _distance * fraction).clamp(-limit, limit);
   }
 
   void _release(DragEndDetails details) {
@@ -84,7 +96,7 @@ class _EpisodeSwipeState extends State<EpisodeSwipe>
         widget.enabled &&
         direction != 0 &&
         widget.onStep(direction < 0 ? 1 : -1);
-    _settle(committed: committed);
+    _settle(committed: committed, velocity: velocity * (committed ? .32 : .14));
   }
 
   @override
@@ -95,7 +107,8 @@ class _EpisodeSwipeState extends State<EpisodeSwipe>
         ? (_) {
             _height = context.size?.height ?? 0;
             _distance = 0;
-            _offset.value = 0;
+            _offset.stop();
+            _startOffset = _offset.value;
             _forward = widget.canStep(1);
             _backward = widget.canStep(-1);
           }

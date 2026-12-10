@@ -7,6 +7,7 @@ import 'design.dart';
 import 'episode_media.dart';
 import 'favorite_button.dart';
 import 'library.dart';
+import 'playback_labels.dart';
 import 'src/rust/api/library.dart';
 
 class DramaShelf extends StatelessWidget {
@@ -18,6 +19,7 @@ class DramaShelf extends StatelessWidget {
     required this.onOpen,
     required this.emptyText,
     this.history = false,
+    this.loadingSeries,
   });
 
   final Library library;
@@ -26,6 +28,7 @@ class DramaShelf extends StatelessWidget {
   final void Function(Drama, ImageProvider, Episode?) onOpen;
   final String emptyText;
   final bool history;
+  final String? loadingSeries;
 
   @override
   Widget build(BuildContext context) {
@@ -43,24 +46,43 @@ class DramaShelf extends StatelessWidget {
         final width =
             (constraints.crossAxisExtent - gap * (columns - 1)) / columns;
         final horizontal = columns == 1 || width >= 340;
+        final theme = Theme.of(context);
+        final colors = theme.colorScheme;
+        final titleStyle =
+            (horizontal && width >= 340
+                    ? theme.textTheme.titleLarge!
+                    : theme.textTheme.titleMedium!)
+                .copyWith(height: 1.24, fontWeight: FontWeight.w700);
+        final categoryStyle = theme.textTheme.labelSmall!.copyWith(
+          color: colors.primary,
+          fontWeight: FontWeight.w700,
+        );
+        final statusStyle = theme.textTheme.bodySmall!;
+        final statusLines = horizontal ? 2 : 1;
         final textScale = MediaQuery.textScalerOf(context);
+        double lineHeight(TextStyle style) =>
+            textScale.scale(style.fontSize!) * (style.height ?? 1.4);
+        final textHeight =
+            lineHeight(titleStyle) * 2 + lineHeight(statusStyle) * statusLines;
         final extent = horizontal
             ? math.max(
-                width >= 340 ? (width * .46).clamp(160.0, 234.0) : 144.0,
-                36 + textScale.scale(18) * 3 + textScale.scale(13) * 2,
+                width >= 340 ? (width * .42).clamp(148.0, 218.0) : 140.0,
+                32 + textHeight + lineHeight(categoryStyle),
               )
-            : width * 1.36 +
-                  textScale.scale(16) * 3 +
-                  textScale.scale(12) * 2 +
-                  20;
+            : width * 1.34 + textHeight + 28;
+        final indices = {
+          for (final (index, title) in titles.indexed) title.id: index,
+        };
         return SliverGrid.builder(
           gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
             crossAxisCount: columns,
             crossAxisSpacing: gap,
-            mainAxisSpacing: 18,
+            mainAxisSpacing: 16,
             mainAxisExtent: extent,
           ),
           itemCount: titles.length,
+          findChildIndexCallback: (key) =>
+              key is ValueKey<String> ? indices[key.value] : null,
           itemBuilder: (context, index) {
             final listed = titles[index];
             final drama = history ? listed : library.guestEdition(listed);
@@ -71,27 +93,19 @@ class DramaShelf extends StatelessWidget {
               selectedId: progress?.episode,
             );
             final ep = start == null ? null : drama.episodes[start];
-            final total = drama.episodeCount;
-            final count = drama.fullEpisodes.length;
-            final onDemand = drama.onDemandCount;
-            final preview = count == 0 && onDemand == 0
-                ? drama.episodes.where((e) => e.isPreview).firstOrNull
-                : null;
-            final coverage = onDemand > 0
-                ? [if (count > 0) '正片 $count 集', '按需取流 $onDemand 集'].join(' · ')
-                : count == 0
-                ? (preview == null
-                      ? context.zh('暂无片源', '暫無片源')
-                      : context.zh('预览', '預覽'))
-                : total == null
-                ? '正片 $count 集'
-                : '正片 $count / $total 集';
+            final loading = loadingSeries == drama.id;
+            final coverage = loading
+                ? context.zh('正在加载分集…', '正在載入分集…')
+                : episodeCoverageLabel(
+                    context,
+                    drama,
+                    canLoadEpisodes: library.canLoadEpisodes(drama),
+                  );
             final category = library.catalogId(drama.id) != drama.id
                 ? 'FlickReels'
                 : origin == Publisher.comic
                 ? context.zh('红果漫剧', '紅果漫劇')
                 : context.zh('红果短剧', '紅果短劇');
-            final colors = Theme.of(context).colorScheme;
             final posterWidth = horizontal
                 ? math.min(width * .38, extent * .76)
                 : width;
@@ -128,7 +142,12 @@ class DramaShelf extends StatelessWidget {
             );
             final poster = MediaQuery.disableAnimationsOf(context)
                 ? cover
-                : Hero(tag: drama.id, child: cover);
+                : Hero(
+                    tag: drama.id,
+                    createRectTween: (begin, end) =>
+                        MaterialRectCenterArcTween(begin: begin, end: end),
+                    child: cover,
+                  );
             final details = Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisAlignment: horizontal
@@ -142,33 +161,26 @@ class DramaShelf extends StatelessWidget {
                         : category,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                      color: colors.primary,
-                      fontWeight: FontWeight.w700,
-                    ),
+                    style: categoryStyle,
                   ),
                 if (horizontal) const SizedBox(height: 6),
                 Text(
                   drama.title,
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
-                  style:
-                      (horizontal && width >= 340
-                              ? Theme.of(context).textTheme.titleLarge
-                              : Theme.of(context).textTheme.titleMedium)
-                          ?.copyWith(height: 1.24, fontWeight: FontWeight.w700),
+                  style: titleStyle,
                 ),
                 const SizedBox(height: 4),
-                Text(
-                  ep != null
-                      ? '${ep.title} · $coverage'
-                      : preview != null
-                      ? '${(preview.durationMs! / 1000).round()} 秒片段'
-                      : coverage,
-                  maxLines: horizontal ? 2 : 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.bodySmall
-                      ?.copyWith(color: colors.onSurfaceVariant),
+                Semantics(
+                  liveRegion: loading,
+                  child: Text(
+                    coverage,
+                    maxLines: statusLines,
+                    overflow: TextOverflow.ellipsis,
+                    style: statusStyle.copyWith(
+                      color: loading ? colors.primary : colors.onSurfaceVariant,
+                    ),
+                  ),
                 ),
                 if (progress != null &&
                     ep != null &&
@@ -206,7 +218,7 @@ class DramaShelf extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       SizedBox(
-                        height: width * 1.36,
+                        height: width * 1.34,
                         child: Stack(
                           fit: StackFit.expand,
                           children: [
@@ -226,10 +238,9 @@ class DramaShelf extends StatelessWidget {
                                   ),
                                   child: Text(
                                     category,
-                                    style: Theme.of(context)
-                                        .textTheme
-                                        .labelSmall
-                                        ?.copyWith(color: colors.onSurface),
+                                    style: theme.textTheme.labelSmall?.copyWith(
+                                      color: colors.onSurface,
+                                    ),
                                   ),
                                 ),
                               ),
@@ -249,24 +260,30 @@ class DramaShelf extends StatelessWidget {
                     ],
                   );
             return Card.filled(
+              key: ValueKey(listed.id),
               margin: EdgeInsets.zero,
               color: colors.surfaceContainerLow,
               shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(24),
-                side: BorderSide(
-                  color: colors.outlineVariant.withValues(alpha: .55),
-                ),
+                borderRadius: BorderRadius.circular(22),
               ),
               clipBehavior: Clip.antiAlias,
               child: Stack(
                 fit: StackFit.expand,
                 children: [
-                  Semantics(
-                    button: true,
-                    child: InkWell(
-                      onTap: () =>
-                          onOpen(drama, image, progress == null ? null : ep),
-                      child: content,
+                  content,
+                  Material(
+                    type: MaterialType.transparency,
+                    child: Semantics(
+                      button: true,
+                      child: InkWell(
+                        onTap: loading
+                            ? null
+                            : () => onOpen(
+                                drama,
+                                image,
+                                progress == null ? null : ep,
+                              ),
+                      ),
                     ),
                   ),
                   PositionedDirectional(

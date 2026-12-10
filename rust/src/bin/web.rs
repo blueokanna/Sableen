@@ -2,7 +2,9 @@ use courierust::courierust_body::Body;
 use courierust::courierust_http::{method::Method, request::Request, response::Response};
 use courierust::courierust_server::Server;
 use percent_encoding::percent_decode_str;
-use rust_lib_sableen::api::discovery::{fetch_public_cast, fetch_public_charts};
+use rust_lib_sableen::api::discovery::{
+    fetch_public_cast, fetch_public_charts, fetch_public_search,
+};
 use rust_lib_sableen::media_range::byte_range;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -143,6 +145,19 @@ fn app(directory: PathBuf, media: Option<PathBuf>) -> impl Fn(Request<Body>) -> 
             reply
         } else if path == "/api/discovery" {
             public_json(fetch_public_charts())
+        } else if path == "/api/search" {
+            let mut query = String::new();
+            let mut page = 1;
+            for (key, value) in
+                url::form_urlencoded::parse(req.uri.query().unwrap_or_default().as_bytes())
+            {
+                match key.as_ref() {
+                    "query" => query = value.into_owned(),
+                    "page" => page = value.parse().unwrap_or(1),
+                    _ => {}
+                }
+            }
+            public_json(fetch_public_search(query, page))
         } else if let Some(id) = path
             .strip_prefix("/api/series/")
             .and_then(|rest| rest.strip_suffix("/cast"))

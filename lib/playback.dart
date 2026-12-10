@@ -388,10 +388,25 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> _enterSmallWindow() async {
+    if (opening || seeking || closed) return;
+    final width = player.state.width ?? 0;
+    final height = player.state.height ?? 0;
+    final entered = await enterSmallWindow(
+      width > 0 && height > 0 ? width / height : 1.0,
+    );
+    if (mounted && !entered) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(context.zh('系统未开启小窗', '系統未開啟小窗'))));
+    }
+  }
+
   Future<void> _showDanmaku() async {
     final current = (drama.id, episode.id);
     final choice = await showDialog<DanmakuSettings>(
       context: context,
+      animationStyle: TheaterMotion.panel(context),
       builder: (_) => DanmakuSettingsDialog(initial: danmaku),
     );
     if (choice != null &&
@@ -1022,6 +1037,8 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
                         !MediaQuery.disableAnimationsOf(context))
                   Hero(
                     tag: widget.drama.id,
+                    createRectTween: (begin, end) =>
+                        MaterialRectCenterArcTween(begin: begin, end: end),
                     flightShuttleBuilder: (_, animation, direction, _, _) =>
                         FadeTransition(
                           opacity: ReverseAnimation(animation),
@@ -1093,16 +1110,22 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
                     title: drama.title,
                     episode: episode.title,
                     transport: controls,
-                    back: IconButton.filledTonal(
+                    back: playerActionButton(
+                      context,
                       tooltip: MaterialLocalizations.of(context)
                           .backButtonTooltip,
                       onPressed: () => Navigator.maybePop(context),
                       icon: const Icon(Icons.arrow_back_rounded),
                     ),
                     actions: [
-                      FavoriteButton(library: widget.library, id: drama.id),
+                      FavoriteButton(
+                        library: widget.library,
+                        id: drama.id,
+                        dense: true,
+                      ),
                       if (seasons.length > 1)
-                        IconButton.filledTonal(
+                        playerActionButton(
+                          context,
                           tooltip: '系列全季',
                           icon: const Icon(Icons.collections_bookmark_outlined),
                           onPressed: opening || seeking
@@ -1117,16 +1140,10 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
                         drama: drama,
                         episode: episode,
                         rotated: rotate,
+                        dense: true,
                       ),
-                      if (handset)
-                        IconButton.filledTonal(
-                          tooltip: landscape
-                              ? context.zh('跟随设备方向', '跟隨裝置方向')
-                              : context.zh('横屏播放', '橫向播放'),
-                          onPressed: _toggleLandscape,
-                          icon: const Icon(Icons.screen_rotation_outlined),
-                        ),
-                      IconButton.filledTonal(
+                      playerActionButton(
+                        context,
                         tooltip: isFullscreen
                             ? context.zh('退出全屏', '退出全螢幕')
                             : context.zh('全屏播放', '全螢幕播放'),
@@ -1138,12 +1155,24 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
                         ),
                       ),
                       PopupMenuButton<String>(
-                        tooltip: context.zh('画面和弹幕', '畫面和彈幕'),
+                        tooltip: context.zh('更多播放设置', '更多播放設定'),
+                        iconSize: 20,
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints.tightFor(
+                          width: 42,
+                          height: 42,
+                        ),
+                        style: glassIconStyle(context),
                         onSelected: (value) {
-                          if (value == 'fit') {
-                            setState(() => fill = !fill);
-                          } else {
-                            unawaited(_showDanmaku());
+                          switch (value) {
+                            case 'fit':
+                              setState(() => fill = !fill);
+                            case 'comments':
+                              unawaited(_showDanmaku());
+                            case 'landscape':
+                              _toggleLandscape();
+                            case 'pip':
+                              unawaited(_enterSmallWindow());
                           }
                         },
                         itemBuilder: (context) => [
@@ -1159,31 +1188,22 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
                             value: 'comments',
                             child: Text(context.zh('弹幕设置', '彈幕設定')),
                           ),
+                          if (handset)
+                            PopupMenuItem(
+                              value: 'landscape',
+                              child: Text(
+                                landscape
+                                    ? context.zh('跟随设备方向', '跟隨裝置方向')
+                                    : context.zh('横屏播放', '橫向播放'),
+                              ),
+                            ),
+                          if (supportsPip)
+                            PopupMenuItem(
+                              value: 'pip',
+                              child: Text(context.zh('小窗播放', '小窗播放')),
+                            ),
                         ],
                       ),
-                      if (supportsPip)
-                        IconButton.filledTonal(
-                          tooltip: context.zh('小窗播放', '小窗播放'),
-                          onPressed: () async {
-                            final w = player.state.width ?? 0,
-                                h = player.state.height ?? 0;
-                            final ok = await enterSmallWindow(
-                              w > 0 && h > 0 ? w / h : 1.0,
-                            );
-                            if (context.mounted && !ok) {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(
-                                  content: Text(
-                                    context.zh('系统未开启小窗', '系統未開啟小窗'),
-                                  ),
-                                ),
-                              );
-                            }
-                          },
-                          icon: const Icon(
-                            Icons.picture_in_picture_alt_rounded,
-                          ),
-                        ),
                     ],
                     settings: [
                       if (!handset) ...[

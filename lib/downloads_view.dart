@@ -37,16 +37,28 @@ Widget downloadButton(
   Drama? drama,
   Episode? episode,
   bool rotated = false,
+  bool dense = false,
 }) => Builder(
-  builder: (context) => IconButton.filledTonal(
-    tooltip: context.zh('离线下载', '離線下載'),
-    icon: const Icon(Icons.download_outlined),
-    onPressed: () => showPlayerSheet<void>(
+  builder: (context) {
+    void open() => showPlayerSheet<void>(
       context: context,
       rotated: rotated,
       builder: (_) => _DownloadSheet(catalog, drama, episode),
-    ),
-  ),
+    );
+    if (dense) {
+      return playerActionButton(
+        context,
+        tooltip: context.zh('离线下载', '離線下載'),
+        icon: const Icon(Icons.download_outlined),
+        onPressed: open,
+      );
+    }
+    return IconButton.filledTonal(
+      tooltip: context.zh('离线下载', '離線下載'),
+      icon: const Icon(Icons.download_outlined),
+      onPressed: open,
+    );
+  },
 );
 
 class _DownloadSheet extends StatefulWidget {

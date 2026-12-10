@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'design.dart';
 import 'episode_media.dart';
+import 'playback_labels.dart';
 import 'src/rust/api/discovery.dart';
 import 'src/rust/api/library.dart';
 
@@ -74,6 +75,7 @@ class _EpisodePickerState extends State<EpisodePicker> {
     final cast = widget.castFor?.call(drama);
     showDialog<void>(
       context: context,
+      animationStyle: TheaterMotion.panel(context),
       builder: (context) => AlertDialog(
         scrollable: true,
         title: SelectableText(drama.title),
@@ -127,7 +129,13 @@ class _EpisodePickerState extends State<EpisodePicker> {
   Widget build(BuildContext context) {
     final order = published;
     final editions = widget.editionsFor?.call(season) ?? const <Drama>[];
-    final files = {for (final (i, episode) in episodes.indexed) episode.id: i};
+    final files = {
+      for (final (i, episode) in episodes.indexed)
+        if (episode.needsHongguoAppStream ||
+            episode.url.isNotEmpty &&
+                (episode.isFullLength || episode.isPreview))
+          episode.id: i,
+    };
     final progressById = {
       for (final p in widget.history)
         if (p.drama == season.id) p.episode: p,
@@ -142,7 +150,7 @@ class _EpisodePickerState extends State<EpisodePicker> {
     final countLabel = [
       if (season.episodeCount case final count?) '全 $count 集',
       if (fullCount > 0) '正片 $fullCount 集',
-      if (onDemand > 0) '按需取流 $onDemand 集',
+      if (onDemand > 0) '按需播放 $onDemand 集',
     ].join(' · ');
     String range(int i) =>
         '${i * pageSize + 1}–${math.min((i + 1) * pageSize, order.length)}';
@@ -216,6 +224,7 @@ class _EpisodePickerState extends State<EpisodePicker> {
               children: [
                 for (final edition in editions)
                   ChoiceChip(
+                    chipAnimationStyle: TheaterMotion.chip(context),
                     label: Text(
                       '${edition.id == editions.first.id ? context.zh('红果', '紅果') : 'FlickReels'} ${edition.episodeCount ?? edition.episodes.length} 集',
                     ),
@@ -247,128 +256,130 @@ class _EpisodePickerState extends State<EpisodePicker> {
             ),
           ),
         Flexible(
-          child: choosingSeason
-              ? ListView.builder(
-                  key: const ValueKey('seasons'),
-                  shrinkWrap: true,
-                  itemCount: widget.seasons.length,
-                  itemBuilder: (context, index) {
-                    final next = widget.seasons[index];
-                    return ListTile(
-                      selected: next.id == season.id,
-                      leading: Icon(
-                        next.id == season.id
-                            ? Icons.check_rounded
-                            : Icons.video_library_outlined,
-                      ),
-                      title: Text('第 ${next.seasonNumber} 季 · ${next.title}'),
-                      subtitle: Text(
-                        '正片 ${next.fullEpisodes.length} / ${next.episodeCount ?? next.episodes.length} 集',
-                      ),
-                      onTap: () => setState(() {
-                        season = next;
-                        group = _currentGroup();
+          child: MotionIn(
+            key: ValueKey((season.id, group, choosingSeason, choosingGroup)),
+            from: const Offset(0, 10),
+            child: choosingSeason
+                ? ListView.builder(
+                    key: const ValueKey('seasons'),
+                    shrinkWrap: true,
+                    itemCount: widget.seasons.length,
+                    itemBuilder: (context, index) {
+                      final next = widget.seasons[index];
+                      return ListTile(
+                        selected: next.id == season.id,
+                        leading: Icon(
+                          next.id == season.id
+                              ? Icons.check_rounded
+                              : Icons.video_library_outlined,
+                        ),
+                        title: Text('第 ${next.seasonNumber} 季 · ${next.title}'),
+                        subtitle: Text(episodeCoverageLabel(context, next)),
+                        onTap: () => setState(() {
+                          season = next;
+                          group = _currentGroup();
+                          choosingGroup = false;
+                          choosingSeason = false;
+                        }),
+                      );
+                    },
+                  )
+                : choosingGroup
+                ? GridView.builder(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 8,
+                    ),
+                    gridDelegate:
+                        const SliverGridDelegateWithMaxCrossAxisExtent(
+                          maxCrossAxisExtent: 140,
+                          mainAxisExtent: 48,
+                          crossAxisSpacing: 4,
+                          mainAxisSpacing: 4,
+                        ),
+                    shrinkWrap: true,
+                    itemCount: (order.length + pageSize - 1) ~/ pageSize,
+                    itemBuilder: (context, i) => OutlinedButton(
+                      onPressed: () => setState(() {
+                        group = i;
                         choosingGroup = false;
-                        choosingSeason = false;
                       }),
-                    );
-                  },
-                )
-              : choosingGroup
-              ? GridView.builder(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 16,
-                    vertical: 8,
-                  ),
-                  gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-                    maxCrossAxisExtent: 140,
-                    mainAxisExtent: 48,
-                    crossAxisSpacing: 4,
-                    mainAxisSpacing: 4,
-                  ),
-                  shrinkWrap: true,
-                  itemCount: (order.length + pageSize - 1) ~/ pageSize,
-                  itemBuilder: (context, i) => OutlinedButton(
-                    onPressed: () => setState(() {
-                      group = i;
-                      choosingGroup = false;
-                    }),
-                    child: Text(range(i)),
-                  ),
-                )
-              : order.isEmpty
-              ? Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 24, 16, 32),
-                  child: Semantics(
-                    container: true,
-                    child: Text(
-                      context.zh('暂无片源', '暫無片源'),
-                      textAlign: TextAlign.center,
-                      style: theme.textTheme.bodyLarge?.copyWith(
-                        color: colors.onSurfaceVariant,
+                      child: Text(range(i)),
+                    ),
+                  )
+                : order.isEmpty
+                ? Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 24, 16, 32),
+                    child: Semantics(
+                      container: true,
+                      child: Text(
+                        context.zh('暂无片源', '暫無片源'),
+                        textAlign: TextAlign.center,
+                        style: theme.textTheme.bodyLarge?.copyWith(
+                          color: colors.onSurfaceVariant,
+                        ),
                       ),
                     ),
+                  )
+                : ListView.builder(
+                    key: ValueKey((season.id, group)),
+                    padding: const EdgeInsets.fromLTRB(12, 0, 12, 16),
+                    shrinkWrap: true,
+                    itemCount: math.min(pageSize, order.length - start),
+                    itemBuilder: (context, row) {
+                      final id = order[start + row];
+                      final index = files[id];
+                      final preview =
+                          index != null &&
+                          episodes[index].isPreview &&
+                          !episodes[index].needsHongguoAppStream;
+                      final progress = progressById[id];
+                      final hasProgress =
+                          progress != null &&
+                          index != null &&
+                          !episodes[index].replacesShorterCut(progress) &&
+                          !episodes[index].hasLongerHistory(progress);
+                      final details = [
+                        if (index == null) context.zh('本集暂不可播', '本集暫不可播'),
+                        if (preview) '播放片段',
+                        if (index != null &&
+                            episodes[index].needsHongguoAppStream)
+                          '按需播放',
+                        if (hasProgress)
+                          progress.completed
+                              ? '已看完'
+                              : '${context.zh('续播', '續播')} ${playbackClock(progress.positionMs)}',
+                      ];
+                      return ListTile(
+                        enabled: index != null,
+                        selected: index != null && index == selected,
+                        selectedTileColor: colors.secondaryContainer,
+                        selectedColor: colors.onSecondaryContainer,
+                        leading: Icon(
+                          index == null
+                              ? Icons.list_alt_outlined
+                              : index == selected
+                              ? Icons.play_arrow_rounded
+                              : Icons.play_circle_outline,
+                        ),
+                        title: Text(
+                          index == null
+                              ? '第${start + row + 1}集'
+                              : episodes[index].title,
+                        ),
+                        subtitle: details.isEmpty
+                            ? null
+                            : Text(details.join(' · ')),
+                        onTap: index == null
+                            ? null
+                            : () => Navigator.pop(context, (
+                                season: season,
+                                index: index,
+                              )),
+                      );
+                    },
                   ),
-                )
-              : ListView.builder(
-                  key: ValueKey((season.id, group)),
-                  padding: const EdgeInsets.fromLTRB(12, 0, 12, 16),
-                  shrinkWrap: true,
-                  itemCount: math.min(pageSize, order.length - start),
-                  itemBuilder: (context, row) {
-                    final id = order[start + row];
-                    final index = files[id];
-                    final preview =
-                        index != null &&
-                        episodes[index].isPreview &&
-                        !episodes[index].playsHongguoApp;
-                    final progress = progressById[id];
-                    final hasProgress =
-                        progress != null &&
-                        index != null &&
-                        !episodes[index].replacesShorterCut(progress) &&
-                        !episodes[index].hasLongerHistory(progress);
-                    final details = [
-                      if (index == null) context.zh('暂无片源', '暫無片源'),
-                      if (preview) '播放片段',
-                      if (index != null &&
-                          episodes[index].playsHongguoApp &&
-                          !episodes[index].isFullLength)
-                        '按需取流',
-                      if (hasProgress)
-                        progress.completed
-                            ? '已看完'
-                            : '${context.zh('续播', '續播')} ${playbackClock(progress.positionMs)}',
-                    ];
-                    return ListTile(
-                      enabled: index != null,
-                      selected: index != null && index == selected,
-                      selectedTileColor: colors.secondaryContainer,
-                      selectedColor: colors.onSecondaryContainer,
-                      leading: Icon(
-                        index == null
-                            ? Icons.list_alt_outlined
-                            : index == selected
-                            ? Icons.play_arrow_rounded
-                            : Icons.play_circle_outline,
-                      ),
-                      title: Text(
-                        index == null
-                            ? '第${start + row + 1}集'
-                            : episodes[index].title,
-                      ),
-                      subtitle: details.isEmpty
-                          ? null
-                          : Text(details.join(' · ')),
-                      onTap: index == null
-                          ? null
-                          : () => Navigator.pop(context, (
-                              season: season,
-                              index: index,
-                            )),
-                    );
-                  },
-                ),
+          ),
         ),
       ],
     );

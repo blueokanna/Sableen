@@ -142,7 +142,7 @@ void main() {
       ),
     );
     expect(find.text('播放片段'), findsNothing);
-    expect(find.textContaining('按需取流 1 集'), findsOneWidget);
+    expect(find.textContaining('按需播放 1 集'), findsOneWidget);
     expect(find.byTooltip('官网观看'), findsNothing);
     expect(find.text('官网观看'), findsNothing);
     final second = tester.widget<ListTile>(
@@ -150,7 +150,7 @@ void main() {
     );
     expect(second.enabled, isFalse);
     expect(second.onTap, isNull);
-    expect(find.text('暂无片源'), findsWidgets);
+    expect(find.text('本集暂不可播'), findsWidgets);
     final third = tester.widget<ListTile>(find.widgetWithText(ListTile, '第3集'));
     expect(third.enabled, isFalse);
     expect(third.onTap, isNull);

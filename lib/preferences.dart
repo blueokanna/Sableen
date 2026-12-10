@@ -76,6 +76,7 @@ class Settings extends StatelessWidget {
         onTap: () async {
           final choice = await showDialog<String>(
             context: context,
+            animationStyle: TheaterMotion.panel(context),
             builder: (ctx) => SimpleDialog(
               title: Text(title),
               children: [

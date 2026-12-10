@@ -116,6 +116,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PublicCharts dco_decode_public_charts(dynamic raw);
 
   @protected
+  PublicSearch dco_decode_public_search(dynamic raw);
+
+  @protected
   PublicTitle dco_decode_public_title(dynamic raw);
 
   @protected
@@ -230,6 +233,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   PublicCharts sse_decode_public_charts(SseDeserializer deserializer);
+
+  @protected
+  PublicSearch sse_decode_public_search(SseDeserializer deserializer);
 
   @protected
   PublicTitle sse_decode_public_title(SseDeserializer deserializer);
@@ -373,6 +379,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_public_charts(PublicCharts self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_public_search(PublicSearch self, SseSerializer serializer);
 
   @protected
   void sse_encode_public_title(PublicTitle self, SseSerializer serializer);

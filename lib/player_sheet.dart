@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'design.dart';
 import 'playback_window.dart';
 
 Future<T?> showPlayerSheet<T>({
@@ -12,6 +13,7 @@ Future<T?> showPlayerSheet<T>({
   if (!rotated && !wide) {
     return showModalBottomSheet<T>(
       context: context,
+      sheetAnimationStyle: TheaterMotion.panel(context),
       useSafeArea: true,
       scrollControlDisabledMaxHeightRatio: sidePanel ? .75 : 9 / 16,
       showDragHandle: true,
@@ -21,6 +23,7 @@ Future<T?> showPlayerSheet<T>({
   if (wide) {
     return showDialog<T>(
       context: context,
+      animationStyle: TheaterMotion.panel(context),
       builder: (context) => Dialog(
         alignment: AlignmentDirectional.centerEnd,
         insetPadding: const EdgeInsets.all(16),
@@ -35,6 +38,7 @@ Future<T?> showPlayerSheet<T>({
   // The Navigator overlay is outside the locally rotated player on locked phones.
   return showDialog<T>(
     context: context,
+    animationStyle: TheaterMotion.panel(context),
     builder: (context) {
       final mediaQuery = MediaQuery.of(context);
       final rotate = mediaQuery.orientation == Orientation.portrait;
