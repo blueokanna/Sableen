@@ -25,6 +25,7 @@ class FavoriteButton extends StatelessWidget {
         onPressed: () async {
           try {
             await library.toggleFavorite(catalogId);
+            selectionFeedback();
           } catch (_) {
             if (context.mounted) {
               ScaffoldMessenger.of(context).showSnackBar(

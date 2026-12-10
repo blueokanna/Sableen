@@ -1,6 +1,5 @@
 mod android;
 mod assets;
-#[cfg(unix)]
 mod ios;
 mod metadata;
 mod release;
@@ -44,9 +43,7 @@ fn main() -> Result<()> {
         [cmd] if cmd == "android-catalog" => android::catalog(),
         #[cfg(feature = "android-offline")]
         [cmd] if cmd == "android-offline" => android::offline(),
-        #[cfg(unix)]
         [cmd] if cmd == "ios-device" => ios::select_device(),
-        #[cfg(unix)]
         [cmd] if cmd == "ios-test" => ios::run(),
         _ => bail!(
             "Expected version, flutter-revision REV, source-outputs FILE, verify-assets PATH, stage-web DIR, verify-release, publish-release, android-catalog, android-offline, ios-device or ios-test"

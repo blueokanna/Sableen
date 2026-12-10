@@ -14,9 +14,9 @@ The screenshots below show locally built Windows and Android applications.
 | :---: | :---: | :---: |
 | <img src="docs/screenshots/android-theater.webp" alt="Android catalog with search and category filters" width="256"> | <img src="docs/screenshots/android-animation.webp" alt="Android catalog filtered to animated series" width="256"> | <img src="docs/screenshots/android-episodes.webp" alt="Android episode picker with range navigation and the current episode" width="256"> |
 
-| On-demand episodes | Title details | Appearance settings |
-| :---: | :---: | :---: |
-| <img src="docs/screenshots/android-preview-picker.webp" alt="Episode picker with on-demand app episodes" width="256"> | <img src="docs/screenshots/android-details.webp" alt="Android title details panel" width="256"> | <img src="docs/screenshots/android-settings.webp" alt="Android layout, language, color and navigation styles" width="256"> |
+| Title details | Appearance settings |
+| :---: | :---: |
+| <img src="docs/screenshots/android-details.webp" alt="Android title details panel" width="256"> | <img src="docs/screenshots/android-settings.webp" alt="Android layout, language, color and navigation styles" width="256"> |
 
 | Windows portrait playback | Offline download panel |
 | :---: | :---: |
@@ -26,13 +26,13 @@ The screenshots below show locally built Windows and Android applications.
 
 | Feature | Behavior |
 | --- | --- |
-| Catalog and search | Browse public live-action and animated charts. Filter by title, genre, category and favorites. Recommendations consider chart position, watch time, genre and recency. Cached charts and the bundled catalog are available when live requests fail. |
-| Episode selection and resume | View episodes in published order, with range navigation, progress and on-demand stream state. Switch between verified seasons or editions. Missing episode IDs are filled by the anonymous app detail API, and consecutive episodes autoplay. |
+| Catalog and search | All shuffles the catalog and offers a new order on demand. For You uses local watch time, genres and recency. Open favorites from the upper-right corner and search by title or genre. Cached charts and the bundled catalog are available when live requests fail. |
+| Episode selection and resume | Browse episodes in release order with preview availability and progress. Switch between seasons or editions. Consecutive full episodes autoplay. |
 | Playback controls | Seek, change speed or available renditions, adjust picture fit, use fullscreen and enter picture-in-picture on supported devices. Import time-stamped comments for the current episode and adjust row count, speed and opacity. |
 | Local records | Retains up to 512 episode history entries and ten recent searches. Progress is recorded by title, edition and episode. |
 | Offline downloads | Downloads start explicitly from the download panel. Native transfers support pause, resume, mirror retries and eight concurrent HTTP ranges for eligible files. Copies become playable from Downloads after byte count and SHA-256 verification. |
 
-The bundled catalogs index 1,596 episodes across 20 live-action titles and 6,804 episodes across 20 animated titles. Entries without local media or a complete episode ID are resolved on demand through the anonymous app detail and playback APIs; the app never opens an external web page for playback. The API supplies the series ID, episode IDs, duration and playback state. [Live-action catalog](assets/catalogs/hongguo.json) · [Animated catalog](assets/catalogs/comic.json)
+The bundled catalogs index 1,596 episodes across 20 live-action titles and 6,804 episodes across 20 animated titles. The episode picker shows which sources are currently available. [Live-action catalog](assets/catalogs/hongguo.json) · [Animated catalog](assets/catalogs/comic.json)
 
 The native player includes the following full episodes via public FlickReels HLS streams. Availability depends on the publisher. The episode picker labels previews. [Publisher media records](assets/publishers/flickreels.json)
 
@@ -67,13 +67,13 @@ Local builds use Flutter `3.47.9`, Dart `3.13.7` and Rust `1.99.1`. Windows requ
 
 ## Media and data
 
-Native streaming disables the libmpv disk cache. Hongguo episodes use the anonymous app protocol: Rust creates a guest identity, signs the V5 request, unwraps `spade_a` into a content key in memory, reads ciphertext over HTTPS byte ranges, rewrites the MP4 on demand, and exposes a session-specific loopback URL. The key never enters Dart or the disk; the session is revoked on episode change or exit. Publisher Clear Key endpoints remain supported. [CENC and anonymous playback](docs/development.en.md#native-cenc)
+Native playback supports publisher HLS, verified media files and publisher Clear Key license endpoints. Temporary keys stay in memory and loopback sessions expire on episode change or exit. [Publisher licenses](docs/development.en.md#native-cenc)
 
 Web streaming requires a Service Worker controlling the page. The worker preserves byte ranges and fetches media using anonymous CORS and `no-store`. Explicit downloads use the site’s Cache Storage and play from local blobs. Clearing site data removes those copies. Previously downloaded encrypted native media still requires a connection for its temporary license. [Web deployment](docs/development.en.md#web-deployment)
 
 ## Development and releases
 
-CI checks Rust and Flutter analysis, unit and integration tests, media digests, platform builds and installation. Stable publication also requires authorized media coverage, matching release asset digests and build provenance. [Build and media verification](docs/development.en.md) · [Workflow](.github/workflows/stable.yml)
+CI checks Rust and Flutter, fixture playback, platform builds and installation. Publication verifies package digests and generates build provenance. Configuring a publisher feed or enabling the full source audit also requires episode-by-episode coverage. [Build and media verification](docs/development.en.md) · [Workflow](.github/workflows/stable.yml)
 
 ## Licensing and third-party content
 

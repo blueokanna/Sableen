@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:sableen/danmaku.dart';
 import 'package:sableen/design.dart';
+import 'package:sableen/drama_shelf.dart';
 import 'package:sableen/home.dart';
 import 'package:sableen/library.dart';
 import 'package:sableen/playback_shortcuts.dart';
@@ -38,6 +39,16 @@ class _Disk extends Fake implements SharedPreferencesAsync {
 }
 
 class _DiscoveryApi extends Fake implements RustLibApi {
+  final packed = <List<Progress>>[];
+
+  @override
+  Future<Uint8List> crateApiLibraryPackHistory({
+    required List<Progress> entries,
+  }) async {
+    packed.add(entries);
+    return Uint8List(0);
+  }
+
   @override
   Future<List<String>> crateApiLibraryDiscoverTitles({
     required List<Candidate> candidates,
@@ -75,7 +86,31 @@ class _DiscoveryApi extends Fake implements RustLibApi {
 }
 
 void main() {
-  setUpAll(() => RustLib.initMock(api: _DiscoveryApi()));
+  final api = _DiscoveryApi();
+  setUpAll(() => RustLib.initMock(api: api));
+
+  test('Progress writes coalesce the latest snapshot and persist a subsequent clear', () async {
+    final library = Library(_Disk());
+    api.packed.clear();
+    for (var i = 1; i <= 512; i++) {
+      library.record(
+        Progress(
+          drama: 'one',
+          episode: 'ep',
+          positionMs: i,
+          watchedMs: i,
+          durationMs: 1000,
+          updated: i,
+          completed: false,
+        ),
+      );
+    }
+    await library.pendingWrites;
+    expect(api.packed.single.single.watchedMs, 512);
+    await library.clearHistory();
+    expect(api.packed.length, 2);
+    expect(api.packed.last, isEmpty);
+  });
 
   testWidgets('Applying timed comments returns the imported cues', (
     tester,
@@ -173,7 +208,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(library.favorites.value, {'s'});
     expect(find.byType(BottomSheet), findsNothing);
-    await tester.tap(find.widgetWithText(FilterChip, '收藏'));
+    expect(find.widgetWithText(FilterChip, '收藏'), findsNothing);
+    await tester.tap(find.byTooltip('我的收藏'));
     await tester.enterText(find.byType(SearchBar), 'ADVENTURE');
     await tester.pumpAndSettle();
     expect(find.text(drama.title), findsOneWidget);
@@ -183,6 +219,41 @@ void main() {
     expect(find.text(drama.title), findsNothing);
     expect(find.text('沒有符合的收藏'), findsOneWidget);
   });
+
+  testWidgets(
+    'All shuffles the whole catalog and keeps its order across layout changes',
+    (tester) async {
+      final disk = _Disk();
+      final library = Library(disk);
+      library.dramas = [
+        for (var i = 0; i < 8; i++)
+          Drama(id: '$i', title: '剧目 $i', tags: const [], episodes: const []),
+      ];
+      library.byId = {for (final title in library.dramas) title.id: title};
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Home(library: library, preferences: Preferences(disk)),
+        ),
+      );
+      await tester.pumpAndSettle();
+      List<String> order() => tester
+          .widget<DramaShelf>(find.byType(DramaShelf))
+          .titles
+          .map((title) => title.id)
+          .toList();
+      await tester.tap(find.widgetWithText(ChoiceChip, '全部'));
+      await tester.pumpAndSettle();
+      final first = order();
+      expect(first, unorderedEquals(library.byId.keys));
+      await tester.tap(find.byTooltip('切换为单列'));
+      await tester.pumpAndSettle();
+      expect(order(), first);
+      await tester.tap(find.byTooltip('换一批'));
+      await tester.pumpAndSettle();
+      expect(order(), unorderedEquals(first));
+      expect(order().first, isNot(first.first));
+    },
+  );
 
   testWidgets('A submitted recent search can be reused and cleared', (
     tester,
@@ -449,9 +520,18 @@ void main() {
         expect(find.text('還沒有觀看紀錄'), findsOneWidget);
         await tester.tap(find.text('設定'));
         await tester.pumpAndSettle();
+        await tester.tap(find.text('導覽列材質'));
+        await tester.pumpAndSettle();
         await tester.tap(find.text('高斯模糊'));
         await tester.pumpAndSettle();
-        await tester.tap(find.widgetWithText(ChoiceChip, '一列'));
+        await tester.tap(find.text('劇場佈局'));
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.descendant(
+            of: find.byType(SimpleDialog),
+            matching: find.text('一列'),
+          ),
+        );
         await tester.pumpAndSettle();
         final restored = Preferences(disk);
         await restored.restore();

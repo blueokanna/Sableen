@@ -12,8 +12,6 @@ import 'package:sableen/download_queue.dart';
 import 'package:sableen/drama_shelf.dart';
 import 'package:sableen/episode_media.dart';
 import 'package:sableen/home.dart';
-import 'package:sableen/hongguo_playback.dart';
-import 'package:sableen/hongguo_series.dart';
 import 'package:sableen/library.dart';
 import 'package:sableen/offline.dart';
 import 'package:sableen/playback.dart';
@@ -37,13 +35,26 @@ class _TestPreferences extends SharedPreferencesAsync {
   }
 }
 
-/// Device builds cannot read a host fixture path. Accepting a base64 payload
-/// lets the same test materialize the sample in the app sandbox.
+/// Devices can receive the fixture inline or through an ADB loopback forward.
 Future<String> _materializeFixture(String value) async {
-  if (!value.startsWith('base64:')) return value;
+  final uri = Uri.tryParse(value);
+  final forwarded = uri?.scheme == 'http' && uri?.host == '127.0.0.1';
+  if (!forwarded && !value.startsWith('base64:')) return value;
   final directory = await Directory.systemTemp.createTemp('sableen-cenc-');
+  addTearDown(() => directory.delete(recursive: true));
   final file = File('${directory.path}/cenc-av.mp4');
-  await file.writeAsBytes(base64Decode(value.substring(7)), flush: true);
+  if (forwarded) {
+    final client = HttpClient()..findProxy = (_) => 'DIRECT';
+    try {
+      final response = await (await client.getUrl(uri!)).close();
+      expect(response.statusCode, HttpStatus.ok);
+      await response.pipe(file.openWrite());
+    } finally {
+      client.close(force: true);
+    }
+  } else {
+    await file.writeAsBytes(base64Decode(value.substring(7)), flush: true);
+  }
   return file.path;
 }
 
@@ -266,6 +277,11 @@ void main() {
         await tester.pump(const Duration(milliseconds: 50));
       }
       final uri = Uri.parse(player.state.playlist.medias.single.uri);
+      final hwdec = await native.getProperty('hwdec-current');
+      debugPrint(
+        'Fixture video ${player.state.width}×${player.state.height}, '
+        'hwdec-current=${hwdec.isEmpty ? 'unreported' : hwdec}',
+      );
       expect(uri.scheme, 'http');
       expect(uri.host, '127.0.0.1');
       expect(uri, sessions.last);
@@ -368,76 +384,6 @@ void main() {
       await tester.pump();
       await library.pendingWrites;
     }, timeout: const Timeout(Duration(seconds: 60)));
-  }
-  const hongguoEpisode = String.fromEnvironment('SABLEEN_HONGGUO_EPISODE');
-  if (hongguoEpisode.isNotEmpty) {
-    testWidgets('Native theater plays a Hongguo app episode', (tester) async {
-      final disk = _TestPreferences();
-      addTearDown(() => disk.clear(allowList: disk.keys));
-      final library = Library(disk);
-      await library.restore();
-      final drama = library.byId['7706512650816982040']!;
-      final index = drama.episodes.indexWhere((e) => e.id == hongguoEpisode);
-      expect(index, isNonNegative);
-      expect(drama.episodes, hasLength(drama.publishedIds!.length));
-      expect(drama.episodes[index].playsHongguoApp, isTrue);
-      await tester.pumpWidget(
-        MaterialApp(
-          locale: hans,
-          supportedLocales: const [hans, hant],
-          localizationsDelegates: GlobalMaterialLocalizations.delegates,
-          home: Theater(library: library, drama: drama, initial: index),
-        ),
-      );
-      final player = tester.widget<Video>(find.byType(Video)).controller.player;
-      final deadline = Stopwatch()..start();
-      while (player.state.width == null ||
-          player.state.position.inMilliseconds == 0) {
-        if (find.textContaining('播放失败').evaluate().isNotEmpty) {
-          fail('Hongguo playback reported an error');
-        }
-        if (deadline.elapsed > const Duration(seconds: 90)) {
-          fail(
-            'Hongguo decoded ${player.state.width}×${player.state.height} at '
-            '${player.state.position} of ${player.state.duration}, '
-            '${player.state.playlist.medias.length} tracks',
-          );
-        }
-        await tester.pump(const Duration(milliseconds: 100));
-      }
-      final uri = Uri.parse(player.state.playlist.medias.single.uri);
-      expect(uri.scheme, 'http');
-      expect(uri.host, '127.0.0.1');
-      await tester.pumpWidget(const SizedBox.shrink());
-      await tester.pump();
-      await library.pendingWrites;
-    }, timeout: Timeout.none);
-  }
-  const hongguoSeries = String.fromEnvironment('SABLEEN_HONGGUO_SERIES');
-  if (hongguoSeries.isNotEmpty) {
-    test('Anonymous app series exposes its complete episode list', () async {
-      final disk = _TestPreferences();
-      addTearDown(() => disk.clear(allowList: disk.keys));
-      final library = Library(disk);
-      await library.restore();
-      final listed = library.byId[hongguoSeries]!;
-      final hydrated = await hydrateHongguoSeries(listed);
-      expect(hydrated.episodeCount, greaterThan(3));
-      expect(hydrated.publishedIds, hasLength(hydrated.episodeCount));
-      expect(hydrated.episodes, isNotEmpty);
-      expect(
-        hydrated.publishedIds!.every(RegExp(r'^\d{4,30}$').hasMatch),
-        isTrue,
-      );
-      expect(
-        hydrated.episodes.every(
-          (e) => e.needsHongguoAppStream || e.isFullLength,
-        ),
-        isTrue,
-      );
-      await resetHongguoProfile();
-      await library.pendingWrites;
-    });
   }
   if (const bool.fromEnvironment('SABLEEN_VERIFY_PUBLISHER_STREAM')) {
     for (final catalogId in ['7706512650816982040', '7701935931787316286']) {

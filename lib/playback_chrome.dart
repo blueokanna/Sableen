@@ -54,7 +54,10 @@ class PlaybackChrome extends StatelessWidget {
                 title,
                 maxLines: compact ? 2 : 1,
                 overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.titleMedium,
+                style: theme.textTheme.titleLarge?.copyWith(
+                  fontWeight: FontWeight.w700,
+                  height: 1.15,
+                ),
               ),
               Text(
                 episode,
@@ -72,6 +75,12 @@ class PlaybackChrome extends StatelessWidget {
             spacing: 2,
             children: settings,
           );
+          // Keep portrait actions within thumb reach without covering the
+          // metadata or transport. Short landscape viewports use a top row.
+          final sideActions =
+              compact &&
+              constraints.maxHeight > 550 &&
+              MediaQuery.textScalerOf(context).scale(16) <= 20;
           return Stack(
             children: [
               Align(
@@ -87,27 +96,48 @@ class PlaybackChrome extends StatelessWidget {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         back,
-                        Expanded(
-                          child: Wrap(
-                            alignment: WrapAlignment.end,
-                            crossAxisAlignment: WrapCrossAlignment.center,
-                            spacing: 4,
-                            children: actions,
+                        if (!sideActions)
+                          Expanded(
+                            child: Wrap(
+                              alignment: WrapAlignment.end,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              spacing: 4,
+                              children: actions,
+                            ),
                           ),
-                        ),
                       ],
                     ),
                   ),
                 ),
               ),
+              if (sideActions)
+                PositionedDirectional(
+                  end: 0,
+                  top: 0,
+                  bottom: constraints.maxHeight * .42,
+                  child: Align(
+                    alignment: Alignment.bottomRight,
+                    child: SingleChildScrollView(
+                      primary: false,
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: actions,
+                      ),
+                    ),
+                  ),
+                ),
               Align(
                 alignment: Alignment.bottomCenter,
                 child: ConstrainedBox(
                   constraints: BoxConstraints(
                     maxWidth: 720,
-                    maxHeight: constraints.maxHeight * .58,
+                    maxHeight:
+                        constraints.maxHeight * (sideActions ? .42 : .58),
                   ),
                   child: Card.filled(
+                    color: theme.colorScheme.surfaceContainerHigh.withValues(
+                      alpha: MediaQuery.highContrastOf(context) ? 1 : .94,
+                    ),
                     clipBehavior: Clip.hardEdge,
                     child: Padding(
                       padding: const EdgeInsetsDirectional.fromSTEB(

@@ -1,5 +1,3 @@
-import 'package:flutter/foundation.dart' show kIsWeb;
-
 import 'src/rust/api/library.dart';
 
 String playbackClock(int ms) {
@@ -10,14 +8,10 @@ String playbackClock(int ms) {
 extension DramaPlayback on Drama {
   Iterable<Episode> get fullEpisodes => episodes.where((e) => e.isFullLength);
 
-  int get onDemandCount =>
-      episodes.where((e) => e.playsHongguoApp && !e.isFullLength).length;
-
   Drama forPlayback(
     Map<String, dynamic> renditions, {
     List<Episode> supplemental = const [],
     bool supportsCenc = true,
-    bool hongguoSeries = false,
   }) {
     final order = publishedIds ?? [for (final episode in episodes) episode.id];
     final media = {
@@ -36,23 +30,12 @@ extension DramaPlayback on Drama {
       }
       if (media[e.id]?.isFullLength != true) media[e.id] = e;
     }
-    final hongguo =
-        supportsCenc &&
-        (hongguoSeries || episodes.any((e) => e.playsHongguoApp));
     final playback = <Episode>[];
-    for (final (index, id) in order.indexed) {
+    for (final id in order) {
       final playable = media[id]
           ?.withPlaybackRenditions(renditions)
           ._playable(supportsCenc);
-      if (playable != null) {
-        playback.add(
-          hongguo && playable.isPreview
-              ? playable.withTitle('第${index + 1}集')
-              : playable,
-        );
-      } else if (hongguo && RegExp(r'^\d{4,25}$').hasMatch(id)) {
-        playback.add(Episode(id: id, title: '第${index + 1}集', url: ''));
-      }
+      if (playable != null) playback.add(playable);
     }
     return Drama(
       id: id,
@@ -89,9 +72,7 @@ extension DramaPlayback on Drama {
         : first
         ? order.firstOrNull
         : order.lastOrNull;
-    final index = episodes.indexWhere(
-      (e) => e.id == id && (e.isFullLength || e.playsHongguoApp),
-    );
+    final index = episodes.indexWhere((e) => e.id == id && e.isFullLength);
     return index < 0 ? null : index;
   }
 
@@ -118,10 +99,7 @@ extension DramaPlayback on Drama {
     final next = ids == null
         ? adjacent
         : episodes.indexWhere((e) => e.id == ids[adjacent]);
-    return next < 0 ||
-            (!episodes[next].isFullLength && !episodes[next].playsHongguoApp)
-        ? null
-        : next;
+    return next >= 0 && episodes[next].isFullLength ? next : null;
   }
 
   int? startingIndex({String? selectedId, Progress? last}) {
@@ -131,8 +109,7 @@ extension DramaPlayback on Drama {
     if (index >= 0 && selectedId != null && episodes[index].isPreview) {
       return index;
     }
-    if (index >= 0 &&
-        (episodes[index].isFullLength || episodes[index].playsHongguoApp)) {
+    if (index >= 0 && episodes[index].isFullLength) {
       if (selectedId == null &&
           last != null &&
           last.completed &&
@@ -142,9 +119,7 @@ extension DramaPlayback on Drama {
       return index;
     }
     if (selectedId != null) return null;
-    final firstPlayable = episodes.indexWhere(
-      (e) => e.isFullLength || e.playsHongguoApp,
-    );
+    final firstPlayable = episodes.indexWhere((e) => e.isFullLength);
     return firstPlayable >= 0 ? firstPlayable : null;
   }
 }
@@ -157,28 +132,6 @@ extension EpisodeMedia on Episode {
       sha256 != null &&
       (bytes ?? 0) > 0;
 
-  /// True when this episode belongs to a Hongguo player page or has no public
-  /// media file. Being on a Hongguo page does not by itself require the
-  /// anonymous app path: a verified full MP4 or an offline copy stays public.
-  bool get playsHongguoApp {
-    if (kIsWeb) return false;
-    final page = this.page;
-    if (page != null) {
-      final uri = Uri.tryParse(page);
-      return uri != null &&
-          uri.scheme == 'https' &&
-          uri.host == 'hongguoduanju.com' &&
-          uri.path.startsWith('/player/');
-    }
-    return url.isEmpty && RegExp(r'^\d{4,25}$').hasMatch(id);
-  }
-
-  /// True only when the anonymous app stream is the right source: a
-  /// synthesized entry has no URL, and a catalog preview must not replace the
-  /// full episode the app can return.
-  bool get needsHongguoAppStream =>
-      !kIsWeb && playsHongguoApp && (url.isEmpty || isPreview);
-
   bool get isFullLength =>
       listedMs != null &&
       listedMs! > 0 &&
@@ -186,20 +139,14 @@ extension EpisodeMedia on Episode {
       durationMs! > 0 &&
       (durationMs! - listedMs!).abs() <= 1000;
 
-  bool replacesShorterCut(Progress prior, {bool localFile = false}) =>
+  bool replacesShorterCut(Progress prior) =>
       prior.episode == id &&
       prior.durationMs > 0 &&
-      (isFullLength && prior.durationMs + 1000 < durationMs! ||
-          playsHongguoApp &&
-              !localFile &&
-              isPreview &&
-              (prior.durationMs - durationMs!).abs() <= 1000);
+      isFullLength &&
+      prior.durationMs + 1000 < durationMs!;
 
-  bool hasLongerHistory(Progress prior, {bool localFile = false}) =>
-      isPreview &&
-      (localFile || !playsHongguoApp) &&
-      prior.episode == id &&
-      prior.durationMs > durationMs! + 1000;
+  bool hasLongerHistory(Progress prior) =>
+      isPreview && prior.episode == id && prior.durationMs > durationMs! + 1000;
 
   Episode? _playable(bool supportsCenc) {
     final files = encodings ?? const <VideoEncoding>[];
@@ -215,20 +162,6 @@ extension EpisodeMedia on Episode {
         clear.where((f) => f.sha256 == sha256).firstOrNull ?? clear.first;
     return withEncoding(selected, available: clear);
   }
-
-  Episode withTitle(String value) => Episode(
-    id: id,
-    title: value,
-    url: url,
-    clearKeyUrl: clearKeyUrl,
-    page: page,
-    bytes: bytes,
-    sha256: sha256,
-    mirrors: mirrors,
-    encodings: encodings,
-    durationMs: durationMs,
-    listedMs: listedMs,
-  );
 
   Episode withEncoding(VideoEncoding file, {List<VideoEncoding>? available}) =>
       Episode(

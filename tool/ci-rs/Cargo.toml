@@ -24,6 +24,3 @@ toml = "1"
 url = "2"
 wait-timeout = "0.2"
 zip = { version = "9.9", default-features = false, features = ["deflate"] }
-
-[target.'cfg(unix)'.dependencies]
-libc = "0.2"

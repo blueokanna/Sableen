@@ -127,7 +127,12 @@ class _EpisodePickerState extends State<EpisodePicker> {
   Widget build(BuildContext context) {
     final order = published;
     final editions = widget.editionsFor?.call(season) ?? const <Drama>[];
-    final files = {for (final (i, episode) in episodes.indexed) episode.id: i};
+    final files = {
+      for (final (i, episode) in episodes.indexed)
+        if (episode.url.isNotEmpty &&
+            (episode.isFullLength || episode.isPreview))
+          episode.id: i,
+    };
     final progressById = {
       for (final p in widget.history)
         if (p.drama == season.id) p.episode: p,
@@ -135,14 +140,12 @@ class _EpisodePickerState extends State<EpisodePicker> {
     final start = group * pageSize;
     final selected = current;
     final description = widget.descriptionFor?.call(season);
-    final onDemand = season.onDemandCount;
     final fullCount = season.fullEpisodes.length;
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final countLabel = [
       if (season.episodeCount case final count?) '全 $count 集',
       if (fullCount > 0) '正片 $fullCount 集',
-      if (onDemand > 0) '按需取流 $onDemand 集',
     ].join(' · ');
     String range(int i) =>
         '${i * pageSize + 1}–${math.min((i + 1) * pageSize, order.length)}';
@@ -263,9 +266,7 @@ class _EpisodePickerState extends State<EpisodePicker> {
                       ),
                       title: Text('第 ${next.seasonNumber} 季 · ${next.title}'),
                       subtitle: Text(
-                        next.onDemandCount > 0
-                            ? '全 ${next.episodeCount ?? next.episodes.length} 集 · 按需取流 ${next.onDemandCount} 集'
-                            : '正片 ${next.fullEpisodes.length} / ${next.episodeCount ?? next.episodes.length} 集',
+                        '正片 ${next.fullEpisodes.length} / ${next.episodeCount ?? next.episodes.length} 集',
                       ),
                       onTap: () => setState(() {
                         season = next;
@@ -320,10 +321,7 @@ class _EpisodePickerState extends State<EpisodePicker> {
                   itemBuilder: (context, row) {
                     final id = order[start + row];
                     final index = files[id];
-                    final preview =
-                        index != null &&
-                        episodes[index].isPreview &&
-                        !episodes[index].playsHongguoApp;
+                    final preview = index != null && episodes[index].isPreview;
                     final progress = progressById[id];
                     final hasProgress =
                         progress != null &&
@@ -333,10 +331,6 @@ class _EpisodePickerState extends State<EpisodePicker> {
                     final details = [
                       if (index == null) context.zh('暂无片源', '暫無片源'),
                       if (preview) '播放片段',
-                      if (index != null &&
-                          episodes[index].playsHongguoApp &&
-                          !episodes[index].isFullLength)
-                        '按需取流',
                       if (hasProgress)
                         progress.completed
                             ? '已看完'

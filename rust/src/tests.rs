@@ -308,6 +308,98 @@ fn bundled_catalogs_have_unique_ids_and_valid_media() {
 }
 
 #[test]
+fn repeated_progress_and_seek_only_events_do_not_inflate_affinity() {
+    let catalog = || {
+        [
+            ("a", "喜剧"),
+            ("b", "家庭"),
+            ("next-a", "喜剧"),
+            ("next-b", "家庭"),
+        ]
+        .into_iter()
+        .map(|(id, tag)| Candidate {
+            id: id.into(),
+            tags: vec![tag.into(), tag.into()],
+        })
+        .collect()
+    };
+    let first = Progress {
+        drama: "a".into(),
+        duration_ms: 60_000,
+        watched_ms: 30_000,
+        ..watch()
+    };
+    let second = Progress {
+        drama: "b".into(),
+        watched_ms: 50_000,
+        ..first.clone()
+    };
+    let seek = Progress {
+        drama: "next-b".into(),
+        watched_ms: 0,
+        position_ms: 60_000,
+        completed: true,
+        ..first.clone()
+    };
+    let mut history = vec![first.clone(); 510];
+    history.extend([second, seek]);
+    assert_eq!(
+        recommendations(catalog(), history, first.updated),
+        ["next-b", "next-a"]
+    );
+    let binge = (0..512)
+        .map(|n| Progress {
+            episode: n.to_string(),
+            ..first.clone()
+        })
+        .collect();
+    assert_eq!(
+        recommendations(catalog(), binge, first.updated)[0],
+        "next-a"
+    );
+}
+
+#[test]
+fn discovery_combines_evidence_from_independent_titles() {
+    let watched = |id: &str, ms| Progress {
+        drama: id.into(),
+        watched_ms: ms,
+        duration_ms: 60_000,
+        ..watch()
+    };
+    let first = watched("family-one", 25_000);
+    let second = watched("family-two", 25_000);
+    let last = watched("comedy", 40_000);
+    let rank = |entries| {
+        let candidates = [
+            ("family-one", "家庭"),
+            ("family-two", "家庭"),
+            ("comedy", "喜剧"),
+            ("new-family", "家庭"),
+            ("new-comedy", "喜剧"),
+        ]
+        .into_iter()
+        .map(|(id, tag)| Candidate {
+            id: id.into(),
+            tags: vec![tag.into()],
+        })
+        .collect();
+        discover_titles(
+            candidates,
+            entries,
+            watch().updated,
+            vec!["new-comedy".into()],
+            17,
+        )
+    };
+    assert_eq!(rank(vec![first.clone(), last.clone()])[0], "new-comedy");
+    assert_eq!(
+        rank(vec![first, second, last]),
+        ["new-family", "new-comedy"]
+    );
+}
+
+#[test]
 fn bundled_publisher_editions_parse_as_full_episodes() {
     let files = include_bytes!("../../assets/publishers/flickreels.json");
     let editions = parse_catalog(files.to_vec()).unwrap();

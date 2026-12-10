@@ -448,7 +448,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "901eec2d226107dad1c55b30f7421c4687bebcf70ed43ca44d1b447ca087b238"
 dependencies = [
  "hex",
- "md-5 0.10.6",
+ "md-5",
  "proc-macro2",
  "quote",
  "syn 2.0.119",
@@ -823,16 +823,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "md-5"
-version = "0.11.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "69b6441f590336821bb897fb28fc622898ccceb1d6cea3fde5ea86b090c4de98"
-dependencies = [
- "cfg-if",
- "digest 0.11.3",
-]
-
-[[package]]
 name = "memchr"
 version = "2.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1084,15 +1074,12 @@ dependencies = [
  "base64",
  "courierust",
  "ctr",
- "flate2",
  "flutter_rust_bridge",
  "getrandom",
  "hex",
- "md-5 0.11.0",
  "nextjson",
  "regex-lite",
  "rustbinary",
- "sha2",
  "tiny_http",
  "tzcraft",
  "url",
@@ -1160,7 +1147,6 @@ dependencies = [
  "base64",
  "hex",
  "image",
- "libc",
  "regex-lite",
  "roxmltree",
  "rust_lib_sableen",

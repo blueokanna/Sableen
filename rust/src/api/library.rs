@@ -351,7 +351,7 @@ fn recommendation_scores(
     now: u32,
     tag_baseline: f64,
 ) -> Vec<(f64, usize)> {
-    let mut evidence: HashMap<&str, f64> = HashMap::new();
+    let mut episodes = HashMap::with_capacity(entries.len());
     let half_life = Duration::days(21).as_seconds_f64();
     for p in entries {
         if p.watched_ms == 0 || p.duration_ms == 0 {
@@ -360,27 +360,54 @@ fn recommendation_scores(
         let fraction = f64::from(p.watched_ms.min(p.duration_ms))
             / (f64::from(p.duration_ms) + WATCH_PRIOR_MS);
         let age = f64::from(now.saturating_sub(p.updated));
-        *evidence.entry(&p.drama).or_default() += fraction * (-age / half_life).exp2();
+        let signal = fraction * (-age / half_life).exp2();
+        let best = episodes
+            .entry((p.drama.as_str(), p.episode.as_str()))
+            .or_insert(0.0_f64);
+        *best = best.max(signal);
     }
-    let mut weights: HashMap<&str, f64> = HashMap::new();
-    for c in candidates {
-        if let Some(mass) = evidence.get(c.id.as_str()) {
-            for tag in &c.tags {
-                *weights.entry(tag).or_default() += mass / c.tags.len() as f64;
-            }
+    let mut evidence: HashMap<&str, f64> = HashMap::new();
+    for p in entries {
+        if let Some(signal) = episodes.remove(&(p.drama.as_str(), p.episode.as_str())) {
+            *evidence.entry(&p.drama).or_default() += signal;
         }
     }
+    let mut weights: HashMap<&str, f64> = HashMap::new();
+    let mut frequency: HashMap<&str, usize> = HashMap::new();
+    let tags: Vec<_> = candidates
+        .iter()
+        .map(|c| {
+            let mut tags: Vec<_> = c
+                .tags
+                .iter()
+                .map(|t| t.trim())
+                .filter(|t| !t.is_empty())
+                .collect();
+            tags.sort_unstable();
+            tags.dedup();
+            for tag in &tags {
+                *frequency.entry(tag).or_default() += 1;
+                if let Some(mass) = evidence.get(c.id.as_str()) {
+                    *weights.entry(tag).or_default() += mass.ln_1p() / tags.len() as f64;
+                }
+            }
+            tags
+        })
+        .collect();
     candidates
         .iter()
         .enumerate()
         .filter(|(_, c)| !evidence.contains_key(c.id.as_str()))
-        .map(|(index, c)| {
-            let score = c
-                .tags
+        .map(|(index, _)| {
+            let score = tags[index]
                 .iter()
-                .map(|tag| tag_baseline + weights.get(tag.as_str()).copied().unwrap_or_default())
+                .map(|tag| {
+                    let specificity =
+                        1.0 + ((candidates.len() + 1) as f64 / (frequency[tag] + 1) as f64).ln();
+                    tag_baseline + specificity * weights.get(tag).copied().unwrap_or_default()
+                })
                 .sum::<f64>()
-                / c.tags.len().max(1) as f64;
+                / tags[index].len().max(1) as f64;
             (score, index)
         })
         .collect()

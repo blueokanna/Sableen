@@ -9,7 +9,7 @@ class Preferences extends ChangeNotifier {
   Preferences(this.disk);
   final SharedPreferencesAsync disk;
   String language = 'system';
-  Glass glass = Glass.solid;
+  Glass glass = Glass.blur;
   Palette palette = Palette.dynamic;
   int columns = 2;
   Future<void> restore() async {
@@ -17,7 +17,7 @@ class Preferences extends ChangeNotifier {
     columns = await disk.getString('columns') == '1' ? 1 : 2;
     final g = await disk.getString('glass'),
         p = await disk.getString('palette');
-    glass = Glass.values.where((v) => v.name == g).firstOrNull ?? Glass.solid;
+    glass = Glass.values.where((v) => v.name == g).firstOrNull ?? Glass.blur;
     palette =
         Palette.values.where((v) => v.name == p).firstOrNull ?? Palette.dynamic;
   }
@@ -62,33 +62,65 @@ class Settings extends StatelessWidget {
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: preferences,
     builder: (context, _) {
-      Widget group(
+      Widget setting(
+        IconData icon,
         String title,
         String key,
         String selected,
         Map<String, String> values,
-      ) => Padding(
-        padding: const EdgeInsets.only(bottom: 28),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(title, style: Theme.of(context).textTheme.titleMedium),
-            const SizedBox(height: 10),
-            Wrap(
-              spacing: 8,
-              runSpacing: 6,
+      ) => ListTile(
+        leading: Icon(icon, color: Theme.of(context).colorScheme.primary),
+        title: Text(title),
+        subtitle: Text(values[selected] ?? values.values.first),
+        trailing: const Icon(Icons.chevron_right_rounded),
+        onTap: () async {
+          final choice = await showDialog<String>(
+            context: context,
+            builder: (ctx) => SimpleDialog(
+              title: Text(title),
               children: [
-                for (final v in values.entries)
-                  ChoiceChip(
-                    label: Text(v.value),
-                    selected: v.key == selected,
-                    onSelected: (_) =>
-                        context.choosePreference(preferences, key, v.key),
+                for (final option in values.entries)
+                  ListTile(
+                    title: Text(option.value),
+                    selected: selected == option.key,
+                    trailing: selected == option.key
+                        ? const Icon(Icons.check_rounded)
+                        : null,
+                    onTap: () => Navigator.pop(ctx, option.key),
                   ),
               ],
             ),
-          ],
-        ),
+          );
+          if (choice != null && choice != selected && context.mounted) {
+            selectionFeedback();
+            await context.choosePreference(preferences, key, choice);
+          }
+        },
+      );
+      Widget section(String title, List<Widget> rows) => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsetsDirectional.fromSTEB(12, 16, 12, 8),
+            child: Text(
+              title,
+              style: Theme.of(context).textTheme.labelLarge
+                  ?.copyWith(color: Theme.of(context).colorScheme.primary),
+            ),
+          ),
+          Card.filled(
+            clipBehavior: Clip.antiAlias,
+            child: Column(
+              children: [
+                for (final (index, row) in rows.indexed) ...[
+                  if (index > 0)
+                    const Divider(height: 1, indent: 56, endIndent: 16),
+                  row,
+                ],
+              ],
+            ),
+          ),
+        ],
       );
       return Scaffold(
         appBar: AppBar(
@@ -101,43 +133,51 @@ class Settings extends StatelessWidget {
             child: ListView(
               padding: const EdgeInsets.fromLTRB(24, 24, 24, 108),
               children: [
-                group(
-                  context.zh('剧场布局', '劇場佈局'),
-                  'columns',
-                  '${preferences.columns}',
-                  {'1': '一列', '2': context.zh('两列', '兩列')},
-                ),
-                group(
-                  context.zh('界面语言', '介面語言'),
-                  'language',
-                  preferences.language,
-                  {
-                    'system': context.zh('跟随系统', '跟隨系統'),
-                    'Hans': '简体中文',
-                    'Hant': '繁體中文',
-                  },
-                ),
-                group(
-                  context.zh('主题配色', '主題配色'),
-                  'palette',
-                  preferences.palette.name,
-                  {
-                    'dynamic': context.zh('系统动态色', '系統動態色'),
-                    'monet': 'Monet',
-                    'amoled': 'AMOLED Monet',
-                  },
-                ),
-                group(
-                  context.zh('导航栏材质', '導覽列材質'),
-                  'glass',
-                  preferences.glass.name,
-                  {
-                    'solid': context.zh('原色', '原色'),
-                    'blur': context.zh('高斯模糊', '高斯模糊'),
-                    'liquid': 'Liquid Glass',
-                    'aero': 'Aero Glass',
-                  },
-                ),
+                section(context.zh('浏览', '瀏覽'), [
+                  setting(
+                    Icons.dashboard_customize_outlined,
+                    context.zh('剧场布局', '劇場佈局'),
+                    'columns',
+                    '${preferences.columns}',
+                    {'1': '一列', '2': context.zh('两列', '兩列')},
+                  ),
+                  setting(
+                    Icons.translate_rounded,
+                    context.zh('界面语言', '介面語言'),
+                    'language',
+                    preferences.language,
+                    {
+                      'system': context.zh('跟随系统', '跟隨系統'),
+                      'Hans': '简体中文',
+                      'Hant': '繁體中文',
+                    },
+                  ),
+                ]),
+                section(context.zh('外观', '外觀'), [
+                  setting(
+                    Icons.palette_outlined,
+                    context.zh('主题配色', '主題配色'),
+                    'palette',
+                    preferences.palette.name,
+                    {
+                      'dynamic': context.zh('系统动态色', '系統動態色'),
+                      'monet': 'Monet',
+                      'amoled': 'AMOLED Monet',
+                    },
+                  ),
+                  setting(
+                    Icons.layers_outlined,
+                    context.zh('导航栏材质', '導覽列材質'),
+                    'glass',
+                    preferences.glass.name,
+                    {
+                      'solid': context.zh('原色', '原色'),
+                      'blur': context.zh('高斯模糊', '高斯模糊'),
+                      'liquid': 'Liquid Glass',
+                      'aero': 'Aero Glass',
+                    },
+                  ),
+                ]),
               ],
             ),
           ),

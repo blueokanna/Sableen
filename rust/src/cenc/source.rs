@@ -57,6 +57,9 @@ impl Source {
         if start > size || buffer.len() > size - start {
             return Err(io::Error::other("read outside MP4"));
         }
+        if buffer.is_empty() {
+            return Ok(());
+        }
         match self {
             Self::File(file) => {
                 let mut file = file.lock().map_err(|_| io::Error::other("file lock"))?;

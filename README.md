@@ -14,9 +14,9 @@ Sableen 是独立维护的跨平台短剧与漫剧客户端。Flutter 提供剧�
 | :---: | :---: | :---: |
 | <img src="docs/screenshots/android-theater.webp" alt="Android 剧场、搜索与分类筛选" width="256"> | <img src="docs/screenshots/android-animation.webp" alt="Android 剧场筛选后的漫剧列表" width="256"> | <img src="docs/screenshots/android-episodes.webp" alt="Android 选集面板，显示分集范围及当前分集" width="256"> |
 
-| 按需取流分集 | 剧目详情 | 界面设置 |
-| :---: | :---: | :---: |
-| <img src="docs/screenshots/android-preview-picker.webp" alt="选集面板显示按需取流分集" width="256"> | <img src="docs/screenshots/android-details.webp" alt="Android 剧目详情面板" width="256"> | <img src="docs/screenshots/android-settings.webp" alt="Android 布局、语言、主题和导航栏设置" width="256"> |
+| 剧目详情 | 界面设置 |
+| :---: | :---: |
+| <img src="docs/screenshots/android-details.webp" alt="Android 剧目详情面板" width="256"> | <img src="docs/screenshots/android-settings.webp" alt="Android 布局、语言、主题和导航栏设置" width="256"> |
 
 | Windows 竖屏播放 | 离线下载面板 |
 | :---: | :---: |
@@ -26,13 +26,13 @@ Sableen 是独立维护的跨平台短剧与漫剧客户端。Flutter 提供剧�
 
 | 功能 | 行为 |
 | --- | --- |
-| 剧场与搜索 | 浏览公开短剧和漫剧榜单。支持按作品名、题材、剧种和收藏筛选。推荐排序综合热榜位置、有效观看时长、题材和近期观看记录。榜单请求失败时使用缓存和内置剧单。 |
-| 选集与续播 | 按发布顺序排列分集，显示分集范围、观看进度和按需取流状态。支持切换已核对的季度及发行版本。缺少分集 ID 时通过匿名 App 详情接口补全，连续正片可自动接播。 |
+| 剧场与搜索 | “全部”随机排列剧目，点“换一批”重新洗牌。“猜你喜欢”按本机实际观看时长、题材和记录新旧推荐。右上角可打开收藏，并按剧名或题材搜索。榜单请求失败时使用缓存和内置剧单。 |
+| 选集与续播 | 按发行顺序显示分集、可播放片段和观看进度，支持切换季度与发行版本。连续正片可自动接播。 |
 | 播放控制 | 支持进度拖动、倍速、可用清晰度、画面适配、全屏及设备支持的小窗播放。弹幕支持导入当前分集的时间戳文本，并调整行数、速度和透明度。 |
 | 本机记录 | 保留最多 512 条分集观看记录和最近 10 条搜索。观看进度按作品、版本和分集保存。 |
 | 离线下载 | 从下载面板显式发起。原生客户端支持暂停、续传、镜像重试及八路 HTTP Range 下载。文件通过字节数和 SHA-256 校验后可从下载页打开。 |
 
-内置剧单收录 20 部短剧、1,596 个分集条目，以及 20 部漫剧、6,804 个分集条目。缺少本地媒体或分集 ID 的条目通过匿名 App 接口按需补全，不在应用内打开外部网页；完整系列 ID、分集 ID、时长和播放状态由 App 详情/播放接口返回。[短剧剧单](assets/catalogs/hongguo.json) · [漫剧剧单](assets/catalogs/comic.json)
+内置剧单收录 20 部短剧、1,596 个分集条目，以及 20 部漫剧、6,804 个分集条目。选集面板显示当前片源覆盖情况。[短剧剧单](assets/catalogs/hongguo.json) · [漫剧剧单](assets/catalogs/comic.json)
 
 原生播放器收录以下 FlickReels 公开 HLS 正片。可用性取决于发行方，预告或片段会在选集面板中标明。[发行方片源记录](assets/publishers/flickreels.json)
 
@@ -67,13 +67,13 @@ Sableen 是独立维护的跨平台短剧与漫剧客户端。Flutter 提供剧�
 
 ## 媒体与数据
 
-原生在线播放关闭 libmpv 的磁盘缓存。红果分集通过匿名设备协议取流：Rust 生成游客身份、完成 V5 请求签名、在内存中从 `spade_a` 派生内容密钥，再以 HTTPS Range 读取密文、按需重写 MP4，并通过本机回环地址交给播放器。密钥不会进入 Dart，也不会写入磁盘；切换分集或退出时撤销该会话。片方 Clear Key 端点仍受支持。[CENC 与匿名取流](docs/development.md#原生-cenc)
+原生播放器使用片方 HLS、已核验媒体文件及片方 Clear Key 许可端点。播放加密 MP4 时，临时密钥保存在内存中，切集或退出后撤销本机播放会话。[片方授权播放](docs/development.md#原生-cenc)
 
 Web 在线播放要求当前页面由 Sableen 的 Service Worker 控制。媒体请求保留 Range，使用匿名 CORS 和 `no-store`。显式下载的副本保存于站点 Cache Storage，再通过本地 Blob 播放。清除站点数据会移除副本。已下载的原生加密媒体仍需联网取得临时许可证。[Web 部署](docs/development.md#web-部署)
 
 ## 开发与发布
 
-CI 检查 Rust 和 Flutter 静态分析、单元与集成测试、媒体摘要、平台构建以及安装结果。稳定版发布还要求授权片源覆盖、发行物摘要一致和构建来源证明。[构建与媒体验收](docs/development.md) · [工作流](.github/workflows/stable.yml)
+CI 检查 Rust 和 Flutter、播放样片、平台构建和安装结果。发布前核对安装包摘要并生成构建来源证明。仓库配置片方清单或启用完整片源审计后，还会逐集核验正片覆盖。[构建与媒体验收](docs/development.md) · [工作流](.github/workflows/stable.yml)
 
 ## 许可与第三方内容
 

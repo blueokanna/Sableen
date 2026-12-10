@@ -298,7 +298,7 @@ impl Movie {
         let end = start
             .checked_add(bytes.len())
             .filter(|&end| end <= self.size)
-            .ok_or(invalid("range outside movie"))?;
+            .ok_or_else(|| invalid("range outside movie"))?;
         let lo = start.max(self.moov_start);
         let hi = end.min(self.moov_start + self.moov.len());
         if lo < hi {

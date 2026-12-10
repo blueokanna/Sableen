@@ -83,6 +83,20 @@ function playbackSource(episode, renditions, base) {
   ).href;
 }
 
+async function showAll(page) {
+  const filter = { name: '全部', exact: true };
+  await page.getByRole('checkbox', filter).press('Space');
+  await page.getByRole('checkbox', { ...filter, checked: true }).waitFor();
+}
+
+async function searchTitles(page, title) {
+  const input = page.getByRole('searchbox');
+  await input.click();
+  await page.keyboard.press('ControlOrMeta+A');
+  await page.keyboard.insertText(title);
+  await page.keyboard.press('Enter');
+}
+
 async function checkOnlineDiscovery(browser, url) {
   const context = await browser.newContext({ serviceWorkers: "block" });
   try {
@@ -130,8 +144,7 @@ async function checkOnlineDiscovery(browser, url) {
     const page = await context.newPage();
     await page.goto(url);
     await page.locator("flt-semantics-placeholder").dispatchEvent("click");
-    const search = page.getByRole("searchbox");
-    await search.fill(title);
+    await searchTitles(page, title);
     const card = page.getByRole("button", { name: new RegExp(title) });
     await card.press("Enter");
     await page.getByText("暂无片源", { exact: true }).waitFor();
@@ -145,10 +158,8 @@ async function checkOnlineDiscovery(browser, url) {
     assert.equal(context.pages().length, 1);
     await page.keyboard.press("Escape");
     await page.getByRole("dialog").waitFor({ state: "hidden" });
-    await page
-      .getByRole("checkbox", { name: "全部", exact: true })
-      .press("Space");
-    await page.getByRole("button", { name: "清除搜索", exact: true }).press("Enter");
+    await showAll(page);
+    await searchTitles(page, bundled.title);
     await page
       .getByRole("button", { name: new RegExp(bundled.title) })
       .first()
@@ -183,9 +194,8 @@ async function checkEpisodeTransition(browser, url, drama, renditions) {
     const page = await context.newPage();
     await page.goto(url);
     await page.locator("flt-semantics-placeholder").dispatchEvent("click");
-    await page
-      .getByRole("checkbox", { name: "全部", exact: true })
-      .press("Space");
+    await showAll(page);
+    await searchTitles(page, drama.title);
     await page
       .getByRole("button", { name: drama.title, exact: false })
       .first()
@@ -372,9 +382,7 @@ async function test() {
     });
     await recommended.waitFor();
     assert.equal(await recommended.getAttribute("aria-checked"), "true");
-    await page
-      .getByRole("checkbox", { name: "全部", exact: true })
-      .press("Space");
+    await showAll(page);
     const renditions = JSON.parse(
       fs.readFileSync(
         path.join(root, "assets/assets/renditions/index.json"),
@@ -396,8 +404,9 @@ async function test() {
     const cards = charts.map(([, drama]) =>
       page.getByRole("button", { name: drama.title, exact: false }).first(),
     );
-    await Promise.all(cards.map((card) => card.waitFor()));
-    const firstRow = await Promise.all(cards.map((card) => card.boundingBox()));
+    const bookmarks = page.getByRole('button', {name: '收藏剧目', exact: true});
+    await bookmarks.nth(1).waitFor();
+    const firstRow = await Promise.all([0, 1].map(i => bookmarks.nth(i).boundingBox()));
     assert(
       firstRow.every((box) => box && box.y >= 0 && box.y + box.height < 780),
     );
@@ -407,10 +416,8 @@ async function test() {
     );
     await page.getByRole("button", { name: "切换为单列" }).press("Enter");
     await page.getByRole("button", { name: "切换为双列" }).press("Enter");
-    const favorites = page.getByRole("checkbox", { name: "收藏", exact: true });
-    const addFavorite = page
-      .getByRole("button", { name: "收藏剧目", exact: true })
-      .first();
+    await searchTitles(page, charts[0][1].title);
+    const addFavorite = cards[0].getByRole("button", { name: "收藏剧目", exact: true });
     const removeFavorite = page.getByRole("button", {
       name: "取消收藏",
       exact: true,
@@ -419,16 +426,13 @@ async function test() {
     await removeFavorite.waitFor();
     await page.reload();
     await page.locator("flt-semantics-placeholder").dispatchEvent("click");
-    await page
-      .getByRole("checkbox", { name: "全部", exact: true })
-      .press("Space");
-    await favorites.press("Space");
+    await showAll(page);
+    await page.getByRole('button', {name: '我的收藏', exact: true}).press('Enter');
     await cards[0].waitFor();
     await cards[1].waitFor({ state: "hidden" });
     await removeFavorite.press("Enter");
     await page.getByText("没有匹配的收藏", { exact: true }).waitFor();
-    await favorites.press("Space");
-    await Promise.all(cards.map((card) => card.waitFor()));
+    await page.getByRole('button', {name: '退出收藏', exact: true}).press('Enter');
     assert.deepEqual(errors, []);
     if (process.env.SABLEEN_VERIFY_PLAYBACK === "false") {
       const preview = charts.findIndex(
@@ -436,6 +440,7 @@ async function test() {
       );
       if (preview >= 0) {
         const count = charts[preview][1].episode_count;
+        await searchTitles(page, charts[preview][1].title);
         await cards[preview].press("Enter");
         const picker = page.getByRole("dialog");
         await picker.waitFor();

@@ -4,7 +4,6 @@
 // ignore_for_file: unused_import, unused_element, unnecessary_import, duplicate_ignore, invalid_use_of_internal_member, annotate_overrides, non_constant_identifier_names, curly_braces_in_flow_control_structures, prefer_const_literals_to_create_immutables, unused_field
 
 import 'api/discovery.dart';
-import 'api/hongguo.dart';
 import 'api/library.dart';
 import 'api/media.dart';
 import 'api/theater.dart';
@@ -47,15 +46,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   Episode dco_decode_episode(dynamic raw);
 
   @protected
-  HongguoEpisode dco_decode_hongguo_episode(dynamic raw);
-
-  @protected
-  HongguoPlayback dco_decode_hongguo_playback(dynamic raw);
-
-  @protected
-  HongguoSeries dco_decode_hongguo_series(dynamic raw);
-
-  @protected
   int dco_decode_i_32(dynamic raw);
 
   @protected
@@ -72,9 +62,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<Episode> dco_decode_list_episode(dynamic raw);
-
-  @protected
-  List<HongguoEpisode> dco_decode_list_hongguo_episode(dynamic raw);
 
   @protected
   List<int> dco_decode_list_prim_u_8_loose(dynamic raw);
@@ -155,15 +142,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   Episode sse_decode_episode(SseDeserializer deserializer);
 
   @protected
-  HongguoEpisode sse_decode_hongguo_episode(SseDeserializer deserializer);
-
-  @protected
-  HongguoPlayback sse_decode_hongguo_playback(SseDeserializer deserializer);
-
-  @protected
-  HongguoSeries sse_decode_hongguo_series(SseDeserializer deserializer);
-
-  @protected
   int sse_decode_i_32(SseDeserializer deserializer);
 
   @protected
@@ -180,11 +158,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<Episode> sse_decode_list_episode(SseDeserializer deserializer);
-
-  @protected
-  List<HongguoEpisode> sse_decode_list_hongguo_episode(
-    SseDeserializer deserializer,
-  );
 
   @protected
   List<int> sse_decode_list_prim_u_8_loose(SseDeserializer deserializer);
@@ -273,21 +246,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_episode(Episode self, SseSerializer serializer);
 
   @protected
-  void sse_encode_hongguo_episode(
-    HongguoEpisode self,
-    SseSerializer serializer,
-  );
-
-  @protected
-  void sse_encode_hongguo_playback(
-    HongguoPlayback self,
-    SseSerializer serializer,
-  );
-
-  @protected
-  void sse_encode_hongguo_series(HongguoSeries self, SseSerializer serializer);
-
-  @protected
   void sse_encode_i_32(int self, SseSerializer serializer);
 
   @protected
@@ -310,12 +268,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_list_episode(List<Episode> self, SseSerializer serializer);
-
-  @protected
-  void sse_encode_list_hongguo_episode(
-    List<HongguoEpisode> self,
-    SseSerializer serializer,
-  );
 
   @protected
   void sse_encode_list_prim_u_8_loose(List<int> self, SseSerializer serializer);

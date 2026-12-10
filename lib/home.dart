@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' show Random;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/rendering.dart' as rendering show ScrollCacheExtent;
@@ -8,7 +9,6 @@ import 'design.dart';
 import 'drama_shelf.dart';
 import 'episode_media.dart';
 import 'episode_picker.dart';
-import 'hongguo_series.dart';
 import 'library.dart';
 import 'offline.dart';
 import 'playback.dart';
@@ -33,6 +33,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   int tab = 0;
   _Filter filter = _Filter.recommended;
   bool onlyFavorites = false;
+  final _random = Random();
+  List<String> _allOrder = const [];
   final search = TextEditingController();
   String query = '';
   Future<List<Drama>>? ranked;
@@ -73,8 +75,21 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     super.dispose();
   }
 
+  void _shuffleAll() {
+    final ids = library.catalog.map((title) => title.id).toList()
+      ..shuffle(_random);
+    if (ids.length > 1 && ids.first == _allOrder.firstOrNull) {
+      final other = 1 + _random.nextInt(ids.length - 1);
+      final first = ids.first;
+      ids[0] = ids[other];
+      ids[other] = first;
+    }
+    _allOrder = ids;
+  }
+
   void _setFilter(_Filter value) => setState(() {
     filter = value;
+    if (value == _Filter.all) _shuffleAll();
     if (value == _Filter.recommended) ranked = library.ranked();
   });
 
@@ -154,7 +169,14 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     setState(() {
       refreshing = false;
       refreshFailed = !success;
-      if (success) ranked = library.ranked();
+      if (success) {
+        if (filter == _Filter.recommended) ranked = library.ranked();
+        if (filter == _Filter.all) {
+          final available = {for (final title in library.catalog) title.id};
+          final retained = _allOrder.where(available.remove).toList();
+          _allOrder = [...retained, ...(available.toList()..shuffle(_random))];
+        }
+      }
     });
   }
 
@@ -167,51 +189,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     if (enteringTheater) return;
     enteringTheater = true;
     try {
-      if (!kIsWeb &&
-          RegExp(r'^\d{4,30}$').hasMatch(drama.id) &&
-          library.catalogId(drama.id) == drama.id &&
-          drama.fullEpisodes.isEmpty &&
-          (!library.isHydratedSeries(drama.id) ||
-              library.shouldRefreshSeries(drama.id))) {
-        final messenger = ScaffoldMessenger.of(context);
-        messenger.showSnackBar(
-          SnackBar(
-            content: Text(context.zh('正在加载分集…', '正在載入分集…')),
-            duration: const Duration(seconds: 20),
-          ),
-        );
-        final keep = selected?.id;
-        try {
-          drama = await hydrateHongguoSeries(drama);
-          if (!mounted) return;
-          messenger.hideCurrentSnackBar();
-          library.adopt(drama);
-          selected = keep == null
-              ? null
-              : drama.episodes
-                    .where((episode) => episode.id == keep)
-                    .firstOrNull;
-        } catch (_) {
-          if (!mounted) return;
-          messenger.hideCurrentSnackBar();
-          final cached = drama.episodes.any(
-            (episode) => episode.isFullLength || episode.playsHongguoApp,
-          );
-          if (!cached) {
-            messenger.showSnackBar(
-              SnackBar(
-                content: Text(context.zh('暂时无法加载分集，请稍后重试', '暫時無法載入分集，請稍後重試')),
-              ),
-            );
-            return;
-          }
-          messenger.showSnackBar(
-            SnackBar(
-              content: Text(context.zh('分集刷新失败，使用已缓存版本', '分集重新整理失敗，使用已快取版本')),
-            ),
-          );
-        }
-      }
       var episode = drama.startingIndex(
         selectedId: selected?.id,
         last: library.latestPlayable(drama),
@@ -383,7 +360,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           sliver: SliverToBoxAdapter(
             child: Row(
               children: [
-                if (!history) ...[
+                if (!history && MediaQuery.sizeOf(context).width >= 380) ...[
                   Image.asset(
                     'assets/brand/sableen.png',
                     width: 38,
@@ -397,7 +374,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                   child: Text(
                     history
                         ? context.zh('历史纪录', '歷史紀錄')
+                        : onlyFavorites
+                        ? context.zh('我的收藏', '我的收藏')
                         : context.zh('剧场', '劇場'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: Theme.of(context).textTheme.headlineMedium?.copyWith(
                       fontWeight: FontWeight.w800,
                       letterSpacing: -1.2,
@@ -407,13 +388,26 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                 if (wide && !history) SizedBox(width: 300, child: searchField),
                 if (!history)
                   IconButton(
-                    tooltip: refreshing
+                    tooltip: filter == _Filter.all && !onlyFavorites
+                        ? context.zh('换一批', '換一批')
+                        : refreshing
                         ? context.zh('正在刷新榜单', '正在重新整理榜單')
                         : refreshFailed
                         ? context.zh('榜单未更新，点击重试', '榜單未更新，點選重試')
                         : context.zh('刷新热榜', '重新整理熱門榜單'),
-                    icon: const Icon(Icons.refresh_rounded),
-                    onPressed: refreshing ? null : _refreshCharts,
+                    icon: Icon(
+                      filter == _Filter.all && !onlyFavorites
+                          ? Icons.shuffle_rounded
+                          : Icons.refresh_rounded,
+                    ),
+                    onPressed: filter == _Filter.all && !onlyFavorites
+                        ? () {
+                            selectionFeedback();
+                            setState(_shuffleAll);
+                          }
+                        : refreshing
+                        ? null
+                        : _refreshCharts,
                   ),
                 if (!history)
                   IconButton(
@@ -430,6 +424,19 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                       'columns',
                       widget.preferences.columns == 2 ? '1' : '2',
                     ),
+                  ),
+                if (!history)
+                  IconButton.filledTonal(
+                    tooltip: onlyFavorites
+                        ? context.zh('退出收藏', '退出收藏')
+                        : context.zh('我的收藏', '我的收藏'),
+                    isSelected: onlyFavorites,
+                    icon: const Icon(Icons.bookmarks_outlined),
+                    selectedIcon: const Icon(Icons.bookmarks_rounded),
+                    onPressed: () {
+                      selectionFeedback();
+                      setState(() => onlyFavorites = !onlyFavorites);
+                    },
                   ),
                 if (history &&
                     (library.history.isNotEmpty || library.historyDamaged))
@@ -468,18 +475,21 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                       for (final item in _Filter.values)
                         ChoiceChip(
                           materialTapTargetSize: MaterialTapTargetSize.padded,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 6,
+                          ),
+                          labelPadding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                          ),
                           label: Text(labels[item.index]),
                           showCheckmark: false,
                           selected: filter == item,
-                          onSelected: (_) => _setFilter(item),
+                          onSelected: (_) {
+                            selectionFeedback();
+                            _setFilter(item);
+                          },
                         ),
-                      FilterChip(
-                        shape: const StadiumBorder(),
-                        label: const Text('收藏'),
-                        selected: onlyFavorites,
-                        onSelected: (selected) =>
-                            setState(() => onlyFavorites = selected),
-                      ),
                     ],
                   ),
                   const SizedBox(height: 14),
@@ -516,7 +526,13 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                     return shelf(_results(snapshot.requireData));
                   },
                 )
-              : shelf(_results(library.catalog)),
+              : shelf(
+                  _results(
+                    filter == _Filter.all && !onlyFavorites
+                        ? [for (final id in _allOrder) ?library.byId[id]]
+                        : library.catalog,
+                  ),
+                ),
         ),
       ],
     );

@@ -75,7 +75,11 @@ class TheaterNavigation extends StatelessWidget {
         data: theme,
         child: NavigationBar(
           selectedIndex: index,
-          onDestinationSelected: select,
+          onDestinationSelected: (next) {
+            if (next == index) return;
+            selectionFeedback();
+            select(next);
+          },
           height: 66,
           backgroundColor: Colors.transparent,
           surfaceTintColor: Colors.transparent,

@@ -77,6 +77,7 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
   late Drama drama;
   late int index;
   int watched = 0, previous = 0, lastWrite = 0;
+  bool watchedSinceSave = false;
   bool opening = true, failed = false, closed = false, completed = false;
   bool mediaOpened = false;
   bool awaitingNetworkStart = false;
@@ -177,7 +178,6 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
     subscriptions.addAll([
       player.stream.position.listen(_position),
       player.stream.duration.listen((_) {
-        if (player.state.duration > Duration.zero) awaitingNetworkStart = false;
         _resumeWhenReady();
         _update();
       }),
@@ -226,7 +226,7 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
           previous,
           player.state.position.inMilliseconds,
         );
-        if ((episode.isFullLength || episode.playsHongguoApp) &&
+        if (episode.isFullLength &&
             (!_matchesDuration(duration) || position + 1500 < duration)) {
           failed = true;
           _cadence();
@@ -240,7 +240,14 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
         _update();
       }),
       player.stream.error.listen((error) {
-        if (error.isNotEmpty && !closed && !awaitingNetworkStart) {
+        // stop/loadfile can deliver the previous track's error while the new
+        // one is opening. Network startup failures belong to the watchdog
+        // until the current playhead actually advances.
+        if (error.isNotEmpty &&
+            !closed &&
+            !opening &&
+            mediaOpened &&
+            !awaitingNetworkStart) {
           failed = true;
           _cadence();
           _update();
@@ -479,8 +486,8 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
       final stored = widget.library.latest(drama.id, episode.id);
       final prior =
           stored != null &&
-              !episode.replacesShorterCut(stored, localFile: local != null) &&
-              !episode.hasLongerHistory(stored, localFile: local != null)
+              !episode.replacesShorterCut(stored) &&
+              !episode.hasLongerHistory(stored)
           ? stored
           : null;
       previous =
@@ -489,6 +496,7 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
       final deferSeek = kIsWeb || _androidEmulator;
       pendingStart = deferSeek && previous > 0 ? previous : null;
       watched = prior?.watchedMs ?? 0;
+      watchedSinceSave = false;
       timeline.value = previous;
       final cenc = await widget.openCenc(episode, local);
       if (!current()) {
@@ -596,7 +604,7 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
         seeking ||
         closed ||
         background ||
-        (!episode.isFullLength && !episode.playsHongguoApp)) {
+        !episode.isFullLength) {
       return;
     }
     final next = _adjacentEpisode(1);
@@ -630,6 +638,7 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
   bool _stepEpisode(int offset) {
     if (!_canChangeEpisode) return false;
     if (_adjacentEpisode(offset) case final target?) {
+      selectionFeedback();
       unawaited(_open(target.index, series: target.season));
       return true;
     }
@@ -740,10 +749,12 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
         advancing &&
         delta > 0 &&
         delta <= (now - lastTick) * player.state.rate + 750) {
-      watched += math.min(
+      final credited = math.min(
         (delta / player.state.rate).round(),
         math.max(0, now - lastTick),
       );
+      watched += credited;
+      if (credited > 0) watchedSinceSave = true;
     }
     hasBaseline = advancing;
     previous = ms;
@@ -769,18 +780,30 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
       return;
     }
     final prior = widget.library.latest(drama.id, episode.id);
-    if (prior != null &&
-        episode.hasLongerHistory(prior, localFile: localSource != null)) {
+    if (prior != null && episode.hasLongerHistory(prior)) {
       return;
     }
+    final position = (completed ? duration : previous).clamp(0, duration);
+    if (!watchedSinceSave &&
+        prior != null &&
+        prior.positionMs == position &&
+        prior.durationMs == duration &&
+        prior.completed == completed) {
+      return;
+    }
+    // A seek saves the resume point without making old viewing evidence recent.
+    final updated = watchedSinceSave || prior == null
+        ? DateTime.now().millisecondsSinceEpoch ~/ 1000
+        : prior.updated;
+    watchedSinceSave = false;
     widget.library.record(
       Progress(
         drama: drama.id,
         episode: episode.id,
-        positionMs: (completed ? duration : previous).clamp(0, duration),
+        positionMs: position,
         durationMs: duration,
         watchedMs: watched.clamp(0, duration),
-        updated: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+        updated: updated,
         completed: completed,
       ),
     );

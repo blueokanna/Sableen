@@ -191,7 +191,7 @@ jobs:
       - name: Test catalog and verified playback
         run: |
           pulseaudio --start --exit-idle-time=-1
-          xvfb-run -a bash -euc 'openbox & flutter test --no-pub "--dart-define=SABLEEN_VERIFY_PLAYBACK=$SABLEEN_VERIFY_PLAYBACK" integration_test/playback_test.dart -d linux'
+          xvfb-run -a bash -euc 'openbox & flutter test --no-pub "--dart-define=SABLEEN_CENC_TEST_FILE=$PWD/rust/tests/data/cenc-av.mp4" "--dart-define=SABLEEN_VERIFY_PLAYBACK=$SABLEEN_VERIFY_PLAYBACK" integration_test/playback_test.dart -d linux'
       - uses: ./.github/actions/artifact
         with: { file: Sableen-ubuntu24-amd64.deb }
 
@@ -219,7 +219,7 @@ jobs:
           sableen-ci verify-assets "$assets"
       - name: Test macOS catalog and verified playback
         if: matrix.platform == 'macos'
-        run: flutter test --no-pub "--dart-define=SABLEEN_VERIFY_PLAYBACK=$SABLEEN_VERIFY_PLAYBACK" integration_test/playback_test.dart -d macos
+        run: flutter test --no-pub "--dart-define=SABLEEN_CENC_TEST_FILE=base64:$(base64 < rust/tests/data/cenc-av.mp4 | tr -d '\n')" "--dart-define=SABLEEN_VERIFY_PLAYBACK=$SABLEEN_VERIFY_PLAYBACK" integration_test/playback_test.dart -d macos
       - name: Build unsigned iOS release and verify bundled assets
         if: matrix.platform == 'ios'
         run: |
@@ -244,6 +244,13 @@ jobs:
           SIMULATOR_UDID: ${{ steps.simulator.outputs.udid }}
         run: sableen-ci ios-test
       - name: Preserve iOS simulator diagnostics
+        if: matrix.platform == 'ios' && failure() && steps.simulator.outputs.udid != ''
+        env:
+          SIMULATOR_UDID: ${{ steps.simulator.outputs.udid }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/ios-test-logs"
+          xcrun simctl spawn "$SIMULATOR_UDID" log show --last 5m --style compact --predicate 'process == "Runner"' > "$RUNNER_TEMP/ios-test-logs/runner.log"
+      - name: Upload iOS simulator diagnostics
         if: matrix.platform == 'ios' && failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -271,7 +278,9 @@ jobs:
           cp tool/ci/flutter-gradle-repositories.gradle "$init_dir/sableen-flutter-repositories.gradle"
           log="$RUNNER_TEMP/android-release-build.log"
           for delay in 20 60 0; do
-            if flutter build apk --release --no-pub 2>&1 | tee "$log"; then
+            # Flutter 3.47 skips registrant regeneration with --no-pub. The
+            # setup step generated a debug registrant that includes test plugins.
+            if flutter build apk --release 2>&1 | tee "$log"; then
               break
             fi
             if [[ "$delay" == 0 ]] || ! grep -Eq 'Received status code (429|500|502|503|504) from server' "$log"; then

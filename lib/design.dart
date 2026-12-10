@@ -1,3 +1,7 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 enum Glass { solid, blur, liquid, aero }
@@ -26,29 +30,25 @@ Duration motion(BuildContext context) =>
     MediaQuery.disableAnimationsOf(context) ? Duration.zero : Durations.medium2;
 const fluidCurve = Easing.emphasizedDecelerate;
 
+void selectionFeedback() {
+  if (!kIsWeb &&
+      (defaultTargetPlatform == TargetPlatform.android ||
+          defaultTargetPlatform == TargetPlatform.iOS)) {
+    unawaited(HapticFeedback.selectionClick());
+  }
+}
+
 ThemeData theaterTheme(
   Brightness brightness,
   ColorScheme? system,
   Palette mode,
 ) {
   final generated = ColorScheme.fromSeed(
-    seedColor: system?.primary ?? const Color(0xff8f3c42),
+    seedColor: system?.primary ?? const Color(0xffa74055),
     brightness: brightness,
     dynamicSchemeVariant: DynamicSchemeVariant.expressive,
   );
   var scheme = mode == Palette.dynamic ? system ?? generated : generated;
-  if (mode == Palette.dynamic && system == null) {
-    final dark = brightness == Brightness.dark;
-    scheme = scheme.copyWith(
-      surface: dark ? const Color(0xff151515) : const Color(0xfffaf9f7),
-      surfaceContainer: dark
-          ? const Color(0xff272727)
-          : const Color(0xffeeedea),
-      surfaceContainerLow: dark
-          ? const Color(0xff1d1d1d)
-          : const Color(0xfff5f4f1),
-    );
-  }
   if (mode == Palette.amoled && brightness == Brightness.dark) {
     scheme = scheme.copyWith(
       surface: Colors.black,

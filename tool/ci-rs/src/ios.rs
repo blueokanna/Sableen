@@ -1,18 +1,14 @@
 use anyhow::{Context, Result, bail, ensure};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::Value;
 use std::{
-    env,
-    fs::{self, File},
-    io::{self, Read, Write},
-    os::unix::process::CommandExt,
-    path::Path,
-    process::{Child, Command, ExitStatus, Stdio},
+    env, fs, io,
+    process::Command,
     thread,
     time::{Duration, Instant},
 };
 
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(90);
-const POLL: Duration = Duration::from_millis(250);
 
 fn device(devices: &Value) -> Result<&str> {
     let prefix = "com.apple.CoreSimulator.SimRuntime.iOS-";
@@ -58,139 +54,111 @@ pub fn select_device() -> Result<()> {
     Ok(())
 }
 
-struct Process(Child);
-
-impl Process {
-    fn start(command: &mut Command, transcript: Option<&Path>) -> Result<Self> {
-        if let Some(path) = transcript {
-            let log = File::create(path)?;
-            command.stdout(log.try_clone()?).stderr(log);
-        }
-        Ok(Self(command.stdin(Stdio::null()).process_group(0).spawn()?))
-    }
-}
-
-impl Drop for Process {
-    fn drop(&mut self) {
-        if self.0.try_wait().is_ok_and(|status| status.is_some()) {
-            return;
-        }
-        let group = -(self.0.id() as libc::pid_t);
-        // The child leads its own process group, which includes Flutter's tools.
-        unsafe { libc::kill(group, libc::SIGTERM) };
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while Instant::now() < deadline {
-            if self.0.try_wait().is_ok_and(|status| status.is_some()) {
-                break;
-            }
-            thread::sleep(POLL);
-        }
-        unsafe { libc::kill(group, libc::SIGKILL) };
-        let _ = self.0.wait();
-    }
-}
-
-fn simctl(args: &[&str], timeout: u64, log: Option<&Path>) -> Result<()> {
-    let mut process = Process::start(Command::new("xcrun").arg("simctl").args(args), log)?;
-    let deadline = Instant::now() + Duration::from_secs(timeout);
-    loop {
-        if let Some(status) = process.0.try_wait()? {
-            ensure!(status.success(), "simctl {} failed: {status}", args[0]);
-            return Ok(());
-        }
-        ensure!(Instant::now() < deadline, "simctl {} timed out", args[0]);
-        thread::sleep(POLL);
-    }
-}
-
-fn run_test(command: &mut Command, log: &Path, timeout: Duration) -> Result<Option<ExitStatus>> {
-    let mut process = Process::start(command, Some(log))?;
-    let mut file = File::open(log)?;
-    let mut pending = Vec::new();
-    let mut deadline = None;
-    loop {
-        let status = process.0.try_wait()?;
-        file.read_to_end(&mut pending)?;
-        let complete = if status.is_some() {
-            pending.len()
-        } else {
-            pending
-                .iter()
-                .rposition(|&byte| byte == b'\n')
-                .map_or(0, |position| position + 1)
-        };
-        let lines = String::from_utf8_lossy(&pending[..complete]);
-        for line in lines.lines() {
-            println!("{line}");
-            if line.contains("Waiting for VM Service port to be available") {
-                deadline.get_or_insert_with(|| Instant::now() + timeout);
-            } else if line.contains("VM Service URL on device:") {
-                deadline = None;
-            }
-        }
-        pending.drain(..complete);
-        io::stdout().flush()?;
-        if let Some(status) = status {
-            return Ok(Some(status));
-        }
-        if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-            return Ok(None);
-        }
-        thread::sleep(POLL);
-    }
+fn service_url(log: &str) -> Option<url::Url> {
+    log.lines().rev().find_map(|line| {
+        let (_, value) = line.split_once("The Dart VM service is listening on ")?;
+        let uri = url::Url::parse(value.trim()).ok()?;
+        (uri.scheme() == "http" && uri.host_str() == Some("127.0.0.1") && uri.port().is_some())
+            .then_some(uri)
+    })
 }
 
 pub fn run() -> Result<()> {
     let simulator = env::var("SIMULATOR_UDID")?;
     let verify = env::var("SABLEEN_VERIFY_PLAYBACK")?;
-    let logs = Path::new(&env::var("RUNNER_TEMP")?).join("ios-test-logs");
-    fs::create_dir_all(&logs)?;
-    for attempt in 1..=2 {
-        let mut command = Command::new("flutter");
-        command.args([
-            "--verbose",
-            "test",
-            "--no-pub",
-            "--reporter",
-            "expanded",
+    let target = "integration_test/playback_test.dart";
+    let sample = STANDARD.encode(fs::read("rust/tests/data/cenc-av.mp4")?);
+    let status = Command::new("flutter")
+        .args([
+            "build",
+            "ios",
+            "--simulator",
+            "--debug",
+            "-t",
+            target,
             &format!("--dart-define=SABLEEN_VERIFY_PLAYBACK={verify}"),
-            "integration_test/playback_test.dart",
-            "-d",
+            &format!("--dart-define=SABLEEN_CENC_TEST_FILE=base64:{sample}"),
+        ])
+        .status()?;
+    ensure!(status.success(), "Simulator build failed: {status}");
+    let status = Command::new("xcrun")
+        .args([
+            "simctl",
+            "install",
             &simulator,
-        ]);
-        if let Some(status) = run_test(
-            &mut command,
-            &logs.join(format!("flutter-{attempt}.log")),
-            STARTUP_TIMEOUT,
-        )? {
-            ensure!(status.success(), "iOS integration tests failed: {status}");
-            return Ok(());
-        }
-        eprintln!("Flutter VM service did not start within 90 seconds on attempt {attempt}");
-        if let Err(error) = simctl(
-            &[
+            "build/ios/iphonesimulator/Runner.app",
+        ])
+        .status()?;
+    ensure!(status.success(), "Simulator install failed: {status}");
+    let launch = Command::new("xcrun")
+        .args([
+            "simctl",
+            "launch",
+            &simulator,
+            "com.blue.sableen",
+            "--disable-vm-service-publication",
+        ])
+        .output()?;
+    ensure!(
+        launch.status.success(),
+        "Simulator launch failed: {}",
+        String::from_utf8_lossy(&launch.stderr)
+    );
+    let pid: u32 = std::str::from_utf8(&launch.stdout)?
+        .trim()
+        .strip_prefix("com.blue.sableen: ")
+        .context("Missing Runner PID")?
+        .parse()?;
+    // The simulator may emit its only VM service announcement before the live
+    // Flutter log reader attaches. Query the stored log of this exact process.
+    let deadline = Instant::now() + STARTUP_TIMEOUT;
+    let predicate = format!(
+        "processIdentifier == {pid} AND eventMessage CONTAINS 'The Dart VM service is listening on '"
+    );
+    let uri = loop {
+        let output = Command::new("xcrun")
+            .args([
+                "simctl",
                 "spawn",
                 &simulator,
                 "log",
                 "show",
                 "--last",
-                "3m",
+                "2m",
                 "--style",
                 "compact",
                 "--predicate",
-                "process == \"Runner\"",
-            ],
-            30,
-            Some(&logs.join(format!("simulator-{attempt}.log"))),
-        ) {
-            eprintln!("Simulator diagnostics: {error}");
+                &predicate,
+            ])
+            .output()?;
+        ensure!(
+            output.status.success(),
+            "Reading simulator log failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        if let Some(uri) = service_url(std::str::from_utf8(&output.stdout)?) {
+            break uri;
         }
-        if attempt == 1 {
-            simctl(&["shutdown", &simulator], 30, None)?;
-            simctl(&["bootstatus", &simulator, "-b"], 180, None)?;
-        }
-    }
-    bail!("Flutter VM service timed out twice")
+        ensure!(
+            Instant::now() < deadline,
+            "No VM service announcement for simulator process {pid}"
+        );
+        thread::sleep(Duration::from_secs(1));
+    };
+    let status = Command::new("flutter")
+        .args([
+            "drive",
+            "--no-pub",
+            "-d",
+            &simulator,
+            "-t",
+            target,
+            "--driver=test_driver/integration_test.dart",
+            &format!("--use-existing-app={uri}"),
+        ])
+        .status()?;
+    ensure!(status.success(), "iOS integration tests failed: {status}");
+    Ok(())
 }
 
 #[cfg(test)]
@@ -198,21 +166,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn started_suite_retains_its_test_failure() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let mut command = Command::new("sh");
-        command.args(["-c", "echo 'Waiting for VM Service port to be available'; echo 'VM Service URL on device: ready'; exit 7"]);
+    fn simulator_service_discovery_keeps_the_auth_path() {
+        let prefix = "Runner[34:ab] (Flutter) flutter: The Dart VM service is listening on ";
         assert_eq!(
-            run_test(
-                &mut command,
-                &dir.path().join("flutter.log"),
-                STARTUP_TIMEOUT
-            )?
-            .unwrap()
-            .code(),
-            Some(7)
+            service_url(&format!("{prefix}http://127.0.0.1:53067/abc=/\n"))
+                .unwrap()
+                .path(),
+            "/abc=/"
         );
-        Ok(())
+        assert!(service_url(&format!("{prefix}https://example.org:1234")).is_none());
     }
 
     #[test]

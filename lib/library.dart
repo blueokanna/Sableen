@@ -58,7 +58,7 @@ class Library extends ChangeNotifier {
     for (final id in _popular)
       if (isOnlineTitle(id)) ?byId[id],
     for (final id in favorites.value)
-      if (isOnlineTitle(id) && !_popular.contains(id)) ?byId[id],
+      if (!posters.containsKey(id) && !_popular.contains(id)) ?byId[id],
   ];
   List<Drama> dramas = const [];
   List<Drama> downloadCatalog = const [];
@@ -69,29 +69,11 @@ class Library extends ChangeNotifier {
   Map<String, String> _catalogIds = const {};
   Map<String, List<Drama>> _editions = const {};
   final _hydratedSeries = <String>{};
-  final _hydrated = <String, Drama>{};
-  final _hydratedAt = <String, int>{};
-  Future<void> _seriesWrites = Future.value();
-  bool _seriesWriteQueued = false;
   String catalogId(String id) => _catalogIds[id] ?? id;
-  bool isHydratedSeries(String id) => _hydratedSeries.contains(id);
-
-  /// Cached app episode lists are refreshed after half a day. A missing or
-  /// future timestamp is treated as stale so clock changes cannot pin an old
-  /// list forever.
-  bool shouldRefreshSeries(String id) {
-    if (!_hydratedSeries.contains(id)) return true;
-    final savedAt = _hydratedAt[id];
-    if (savedAt == null) return true;
-    final age = DateTime.now().millisecondsSinceEpoch ~/ 1000 - savedAt;
-    return age < 0 || age >= const Duration(hours: 12).inSeconds;
-  }
-
   List<Drama> editionsFor(Drama drama) =>
       _editions[catalogId(drama.id)] ?? [drama];
   Drama guestEdition(Drama drama) {
-    if (drama.fullEpisodes.isNotEmpty ||
-        drama.episodes.any((e) => e.playsHongguoApp)) {
+    if (drama.fullEpisodes.isNotEmpty) {
       return drama;
     }
     return editionsFor(drama)
@@ -100,35 +82,17 @@ class Library extends ChangeNotifier {
         drama;
   }
 
-  /// Replaces one title after its complete app episode list has been fetched.
-  /// The catalog order and the online/favorite maps remain untouched. The
-  /// episode list is cached so playback still works after a cold start.
-  void adopt(Drama drama) {
-    _hydratedSeries.add(drama.id);
-    _hydrated[drama.id] = drama;
-    _hydratedAt[drama.id] = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-    byId = {...byId, drama.id: drama};
-    dramas = [for (final item in dramas) item.id == drama.id ? drama : item];
-    downloadCatalog = [
-      for (final item in downloadCatalog) item.id == drama.id ? drama : item,
-    ];
-    unawaited(_persistHydrated());
-    notifyListeners();
-  }
-
   bool historyDamaged = false;
   bool writeFailed = false;
   Future<void> _writes = Future.value();
+  bool _historyWriteQueued = false;
   Future<void> get pendingWrites => _writes;
 
   Future<void> restore() async {
-    await _seriesWrites;
     _online.clear();
     _descriptions = const {};
     _popular = const [];
     _hydratedSeries.clear();
-    _hydrated.clear();
-    _hydratedAt.clear();
     chartsUpdated = null;
     final titles = <String, Drama>{};
     final origins = <String, Publisher>{};
@@ -157,7 +121,6 @@ class Library extends ChangeNotifier {
         final drama = record.forPlayback(
           renditions,
           supportsCenc: !kIsWeb,
-          hongguoSeries: !kIsWeb,
           supplemental: bySeries[record.id]?.episodes ?? const [],
         );
         if (record.episodes.any(
@@ -165,11 +128,7 @@ class Library extends ChangeNotifier {
               e.isPreview && drama.fullEpisodes.any((full) => full.id == e.id),
         )) {
           previousCuts.add(
-            record.forPlayback(
-              renditions,
-              supportsCenc: !kIsWeb,
-              hongguoSeries: !kIsWeb,
-            ),
+            record.forPlayback(renditions, supportsCenc: !kIsWeb),
           );
         }
         if (titles.containsKey(drama.id)) {
@@ -339,8 +298,7 @@ class Library extends ChangeNotifier {
       if (posters.containsKey(title.id)) continue;
       _online[title.id] = title;
       origins[title.id] = title.comic ? Publisher.comic : Publisher.hongguo;
-      // A chart refresh must not erase the complete episode list of a title
-      // that was already hydrated from the anonymous app API.
+      // Keep published episode IDs from previously opened titles.
       if (current.containsKey(title.id)) continue;
       current[title.id] = Drama(
         id: title.id,
@@ -364,31 +322,32 @@ class Library extends ChangeNotifier {
       if (cached.isEmpty) return;
       final current = {...byId};
       final origins = {...publishers};
-      for (final entry in cached) {
-        final saved = entry.drama;
-        final existingMedia = {
-          for (final episode
-              in current[saved.id]?.episodes ?? const <Episode>[])
-            if (episode.isFullLength || episode.isPreview) episode.id: episode,
+      for (final saved in cached) {
+        // Previous versions cached episode IDs for progress and favorites.
+        // Playback sources always come from the current publisher catalog.
+        final listed = current[saved.id];
+        final order = <String>{
+          ...?listed?.publishedIds,
+          ...?saved.publishedIds,
         };
-        final episodes = [
-          for (final episode in saved.episodes)
-            existingMedia[episode.id] ?? episode,
-        ];
         final drama = Drama(
           id: saved.id,
-          title: saved.title,
-          tags: saved.tags,
-          cover: saved.cover,
-          seriesGroup: saved.seriesGroup,
-          seasonNumber: saved.seasonNumber,
-          episodeCount: saved.episodeCount,
-          publishedIds: saved.publishedIds,
-          episodes: episodes,
+          title: listed?.title ?? saved.title,
+          tags: listed != null && listed.tags.isNotEmpty
+              ? listed.tags
+              : saved.tags,
+          cover: listed?.cover ?? saved.cover,
+          seriesGroup: listed?.seriesGroup ?? saved.seriesGroup,
+          seasonNumber: listed?.seasonNumber ?? saved.seasonNumber,
+          episodeCount: [
+            if (saved.episodeCount != null) saved.episodeCount!,
+            if (listed?.episodeCount != null) listed!.episodeCount!,
+            order.length,
+          ].reduce(max),
+          publishedIds: order.toList(),
+          episodes: listed?.episodes ?? const [],
         );
         _hydratedSeries.add(drama.id);
-        _hydrated[drama.id] = drama;
-        _hydratedAt[drama.id] = entry.savedAt;
         current[drama.id] = drama;
         origins.putIfAbsent(drama.id, () => Publisher.hongguo);
         dramas = [
@@ -403,29 +362,8 @@ class Library extends ChangeNotifier {
       publishers = origins;
       notifyListeners();
     } catch (_) {
-      // A damaged cache is ignored; the next successful load replaces it.
+      // The current catalog still resolves titles when legacy data is damaged.
     }
-  }
-
-  Future<void> _persistHydrated() {
-    if (_seriesWriteQueued) return _seriesWrites;
-    _seriesWriteQueued = true;
-    _seriesWrites = _seriesWrites.then((_) async {
-      _seriesWriteQueued = false;
-      try {
-        final snapshot = [
-          for (final entry in _hydrated.entries)
-            CachedSeries(
-              drama: entry.value,
-              savedAt: _hydratedAt[entry.key] ?? 0,
-            ),
-        ];
-        await disk.setString(seriesCacheKey, encodeSeriesCache(snapshot));
-      } catch (_) {
-        // In-memory playback remains available if persistence fails.
-      }
-    });
-    return _seriesWrites;
   }
 
   Future<void> _readFavorites() async {
@@ -484,9 +422,7 @@ class Library extends ChangeNotifier {
       .where(
         (p) =>
             p.drama == drama.id &&
-            drama.episodes.any(
-              (e) => e.id == p.episode && (e.isFullLength || e.playsHongguoApp),
-            ),
+            drama.episodes.any((e) => e.id == p.episode && e.isFullLength),
       )
       .firstOrNull;
 
@@ -518,11 +454,18 @@ class Library extends ChangeNotifier {
 
   Future<List<Drama>> ranked() async {
     final candidates = catalog;
+    final visible = {for (final d in candidates) d.id};
+    // A watched title can leave the public chart while its cached metadata
+    // still contributes to genre affinity. Keep those inputs out of the feed.
+    final watchedIds = {for (final p in history) catalogId(p.drama)}
+      ..removeAll(visible);
     final ids = await discoverTitles(
       candidates: [
         for (final d in candidates) Candidate(id: d.id, tags: d.tags),
+        for (final id in watchedIds)
+          if (byId[id] case final drama?) Candidate(id: id, tags: drama.tags),
       ],
-      popular: _popular.isEmpty ? [for (final d in dramas) d.id] : _popular,
+      popular: _popular,
       seed: _random.nextInt(0x7fffffff),
       entries: [
         for (final p in history)
@@ -541,7 +484,10 @@ class Library extends ChangeNotifier {
       ],
       now: DateTime.now().millisecondsSinceEpoch ~/ 1000,
     );
-    return [for (final id in ids) ?byId[id]];
+    return [
+      for (final id in ids)
+        if (visible.contains(id)) ?byId[id],
+    ];
   }
 
   Future<Drama?> nextDrama(Set<String> playedInSession) async {
@@ -557,10 +503,12 @@ class Library extends ChangeNotifier {
   }
 
   Future<void> _persist() {
-    final snapshot = history;
+    if (_historyWriteQueued) return _writes;
+    _historyWriteQueued = true;
     _writes = _writes.then((_) async {
+      _historyWriteQueued = false;
       try {
-        final data = await packHistory(entries: snapshot);
+        final data = await packHistory(entries: history);
         await disk.setString(_historyKey, base64Encode(data));
         if (writeFailed) {
           writeFailed = false;

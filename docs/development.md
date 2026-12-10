@@ -38,6 +38,10 @@ adb install -r build/app/outputs/flutter-apk/app-release.apk
 adb shell am start -W -n com.blue.sableen/.MainActivity
 ```
 
+## 首页推荐
+
+“全部”随机排列当前剧单，手动换批时保证首部变化；后台榜单更新保留现有顺序，把新剧追加到末尾。“猜你喜欢”在本机读取最近 512 条分集记录。每集的贡献为实际观看时长（上限为片长）除以片长加 60 秒，再按 21 天半衰期折算。同剧同集取最大贡献，每部剧的总贡献经 `ln(1 + 总贡献)` 压缩并均分给去重的题材。候选剧按题材匹配的平均值排序，较少见的题材权重更高。同分时优先热榜，再按榜单位置加权随机抽取。 [推荐实现](../rust/src/api/library.rs) · [排序回归](../rust/src/tests.rs)
+
 ## 播放布局与缓存
 
 手机上下滑动切集，播放器可在系统锁定方向时局部旋转，同时旋转状态栏和手势区的内边距。窗口宽度达到 900 dp 时，选集使用右侧面板。平板和桌面增加上集、下集按钮，键盘仍可用 `↑`、`↓` 切集，`J` 选集，`F` 切换全屏。系统开启减少动态效果时，滑动照常切集，画面保持静止。 [播放布局](../lib/playback_chrome.dart) · [切集手势](../lib/episode_swipe.dart)
@@ -52,23 +56,10 @@ adb shell am start -W -n com.blue.sableen/.MainActivity
 
 原生代理支持非分片 MP4、`cenc` AES-CTR、`stbl` 内联 `senc`、8 或 16 字节 IV，以及整样本和子样本加密。代理根据 `frma` 恢复编码标识，并以等长 `free` 盒替换保护信息和相应辅助表，保留字节偏移。[MP4 与字节范围实现](../rust/src/cenc/)
 
-红果分集另有一条匿名 App 链路，位于 `rust/src/hongguo`。首次播放时生成 CDID、OpenUDID、ClientUDID、OAID 和请求 UUID，使用 `tt-data` 包装 `7.3.9.32` 注册请求；服务端返回的 `device_id`、`install_id` 与游客 Cookie 保存在 `hongguo.profile.v1`。播放请求使用 `7.4.3.32` 的 V5 查询顺序，签名头包括 `X-Khronos`、`X-Helios` 和 `X-Medusa`，请求体先 gzip 再签名；注册与播放共用同一台设备，但各自保留捕获版本的参数。`spade_a` 只在 Rust 内解包为 AES-128 内容密钥，随后交给 CENC 代理；密钥不会跨 FFI 进入 Dart 或写入磁盘。空播放模型或 `BaseResp` 设备拒绝码会触发最多两次新匿名设备注册。缺少分集 ID 的剧集通过 `video_detail` 拉取完整 `video_list`，在线剧目点击时补全标题、集数和分集；UI 不提供官网跳转。该链路不包含账号令牌，也不需要 App 内置签名服务。代理只接受单一复用音轨的 MP4；DASH 独立音轨、HLS 与 ByteVC2 会明确报错，不会把无声视频交给播放器。
-
-`video_detail` 的 `title` 在部分剧目会重复整段剧集简介。解析器会与 `series_intro` 及同批重复标题比较，只保留真实分集名，否则归一化为 `第 N 集`，保证选集行不会被长文本撑坏。补全后的标题、分集 ID、时长与播放地址缓存于 `series.v1.hydrated`（最多 12 部，单部最多 4000 集）；冷启动时先与内置及在线剧单合并，再校验观看历史，因此已补全的剧目和进度不会因重启丢失。缓存超过 12 小时会在打开时尝试刷新，网络失败则继续使用缓存。缓存只含公开元数据与播放地址，匿名设备资料仍保存在 `hongguo.profile.v1`。
-
-`rust/src/hongguo` 使用参考实现公开的固定向量校验 SM3、field-13、x-helios 与 x-medusa。端到端测试会访问真实接口，默认忽略，需显式设置分集 ID 和 FFmpeg 路径：[匿名 App 协议](../rust/src/hongguo/) · [固定向量](../rust/tests/data/hongguo-headers-v5.tsv)
-
 ```powershell
 $fixture = (Resolve-Path rust/tests/data/cenc-av.mp4).Path
-flutter test --no-pub "--dart-define=SABLEEN_CENC_TEST_FILE=$fixture" --name="Native theater decodes CENC" integration_test/playback_test.dart -d windows
-flutter test --no-pub "--dart-define=SABLEEN_HONGGUO_EPISODE=<分集ID>" --name="Native theater plays a Hongguo app episode" integration_test/playback_test.dart -d windows
-
-$env:SABLEEN_HONGGUO_LIVE_EPISODE = '<分集ID>'
-$env:SABLEEN_FFMPEG = (Get-Command ffmpeg).Source
-cargo test --locked --manifest-path rust/Cargo.toml --features web-server -- --include-ignored
+flutter test "--dart-define=SABLEEN_CENC_TEST_FILE=$fixture" --name="Native theater" integration_test/playback_test.dart -d windows
 ```
-
-匿名设备测试会创建真实的游客身份并请求一次播放模型。测试不保存响应正文或密钥；重复运行可能触发设备轮换，这是服务端限制，不是本地状态损坏。
 
 ## Web 部署
 
