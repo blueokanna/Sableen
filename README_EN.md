@@ -26,9 +26,9 @@ The screenshots below show locally built Windows and Android applications.
 
 | Feature | Behavior |
 | --- | --- |
-| Catalog and search | Shuffle the catalog or browse recommendations based on local viewing history. Search by partial title, genre or multiple terms. Local matches appear while you type and merge with the public index after a short pause. Matching tolerates punctuation differences and minor typos. |
-| Episode selection and resume | Browse episodes in release order with preview availability and progress. Switch between seasons or editions. Consecutive full episodes autoplay. |
-| Playback controls | Seek, change speed or available renditions, adjust picture fit, use fullscreen and enter picture-in-picture on supported devices. Import time-stamped comments for the current episode and adjust row count, speed and opacity. |
+| Catalog and search | Home opens on For You. The live-action and comics channels rank their own catalogs by viewing history, genres and title terms. All three feeds support refresh. Search shows local matches as you type, then adds results from the online index. |
+| Episode selection and resume | Episodes and seasons autoplay in release order. After a finale the player selects another title with similar genres or title terms, favoring titles unseen in this session. The picker supports season and edition changes. |
+| Playback controls | Playback speed carries over to other titles and survives restart. Transient loading failures retry at the last position. Seek, switch renditions, adjust picture fit, use fullscreen or picture-in-picture, and import time-stamped comments. |
 | Local records | Retains up to 512 episode history entries and ten recent searches. Progress is recorded by title, edition and episode. |
 | Offline downloads | Downloads start explicitly from the download panel. Native transfers support pause, resume, mirror retries and eight concurrent HTTP ranges for eligible files. Copies become playable from Downloads after byte count and SHA-256 verification. |
 
@@ -50,10 +50,11 @@ The native player includes the following full episodes via public FlickReels HLS
 | Seek back or forward by ten seconds | `←` or `→` |
 | Toggle fullscreen | `F` or double-click the video |
 | Open or close the episode picker | `J` |
+| Show or hide playback controls | `C`, or tap around the center of the video |
 
 ## Interface and motion
 
-The catalog, episode picker and player share Material 3 Expressive color, shape and motion. In portrait on phones, the title, episode picker and timeline stay at the bottom, with favorites, downloads and settings on the right. Widescreen video keeps its aspect ratio and offers a landscape shortcut below the picture. The episode picker adapts to narrow viewports, landscape windows and large system text.
+The catalog, episode picker and player share Material 3 Expressive color, shape and motion. Controls stay hidden during autoplay. Pause or tap the video to bring them back. Portrait viewports place the episode picker and timeline at the bottom, while wide windows use a centered control card. Widescreen video keeps its aspect ratio and offers a landscape shortcut on phones in portrait. The video and episode picker avoid hinges reported by the system.
 
 Playback controls and episode swipes use spring transitions. Posters follow an arc between the catalog and player, and episode changes reuse the mounted video surface. The interface respects the system reduced-motion setting and supports predictive back on Android. [Layout and rendering](docs/development.en.md#search-and-playback-layout)
 

@@ -7,20 +7,32 @@ import 'package:flutter/services.dart' show rootBundle;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'discovery.dart';
+import 'hongguo_search.dart';
+import 'hongguo_series.dart';
 import 'src/rust/api/discovery.dart';
 import 'src/rust/api/library.dart';
 import 'src/rust/api/theater.dart';
 import 'episode_media.dart';
 import 'publisher_sources.dart';
+import 'related_titles.dart';
 import 'search.dart';
+import 'season_identity.dart';
 import 'series_cache.dart';
 
 enum Publisher { hongguo, comic }
 
 class Library extends ChangeNotifier {
-  Library(this.disk);
+  Library(
+    this.disk, {
+    Future<PublicSearch> Function(String query)? appSearch,
+    this.seriesLoader = hydrateHongguoSeries,
+  }) : _appSearch = appSearch ?? searchHongguoApp;
 
   final SharedPreferencesAsync disk;
+  final Future<PublicSearch> Function(String query) _appSearch;
+  final Future<Drama> Function(Drama) seriesLoader;
+  final _seriesRequests = <String, Future<Drama>>{};
+  final _featured = <Publisher?, String>{};
   static const _historyKey = 'history.v1.builtin.public.v1';
   static const _favoritesKey = 'favorites.v1';
   final _favorites = ValueNotifier<Set<String>>(const {});
@@ -71,10 +83,11 @@ class Library extends ChangeNotifier {
   Map<String, String> posters = const {};
   Map<String, String> _catalogIds = const {};
   Map<String, List<Drama>> _editions = const {};
-  final _hydratedSeries = <String>{};
   final _hydrated = <String, Drama>{};
   final _hydratedAt = <String, int>{};
   Future<void> _seriesWrites = Future.value();
+  Map<String, Drama>? _seasonCatalog;
+  final _seasonLists = <String, List<Drama>>{};
   bool _seriesWriteQueued = false;
   final _searchCache = <String, ({int at, List<String> ids})>{};
   String catalogId(String id) => _catalogIds[id] ?? id;
@@ -90,11 +103,32 @@ class Library extends ChangeNotifier {
   /// future timestamp is treated as stale so clock changes cannot pin an old
   /// list forever.
   bool shouldRefreshSeries(String id) {
-    if (!_hydratedSeries.contains(id)) return true;
     final savedAt = _hydratedAt[id];
     if (savedAt == null) return true;
     final age = DateTime.now().millisecondsSinceEpoch ~/ 1000 - savedAt;
     return age < 0 || age >= const Duration(hours: 12).inSeconds;
+  }
+
+  Future<Drama> loadSeries(Drama drama) => _seriesRequests.putIfAbsent(
+    drama.id,
+    () => _loadSeries(drama).whenComplete(() {
+      _seriesRequests.remove(drama.id);
+    }),
+  );
+
+  Future<Drama> _loadSeries(Drama drama) async {
+    late Drama loaded;
+    try {
+      loaded = await seriesLoader(drama);
+    } on FormatException {
+      rethrow;
+    } catch (_) {
+      if (drama.startingIndex() != null) rethrow;
+      await Future<void>.delayed(const Duration(seconds: 1));
+      loaded = await seriesLoader(drama);
+    }
+    adopt(loaded);
+    return loaded;
   }
 
   List<Drama> editionsFor(Drama drama) =>
@@ -116,9 +150,9 @@ class Library extends ChangeNotifier {
   List<Drama> localSearch(String keyword) =>
       rankSearchResults(keyword, byId.values, descriptionOf: descriptionFor);
 
-  /// Uses the public keyword index when the query is long enough to benefit
-  /// from it. Results are folded into the same catalog entries as the charts,
-  /// so a searched title opens with the normal episode lookup.
+  /// Uses the signed App keyword index first and the public website index as
+  /// a fallback. Results are folded into the same catalog entries as the
+  /// charts, so a searched title opens with the normal episode lookup.
   Future<List<Drama>> searchOnline(String keyword) async {
     final query = keyword.trim();
     if (query.runes.length < 2) return localSearch(query);
@@ -128,6 +162,48 @@ class Library extends ChangeNotifier {
       final items = [for (final id in cached.ids) ?byId[id]];
       if (items.isNotEmpty) return items;
     }
+    final titles = await _remoteSearch(query);
+    _addOnlineTitles(titles);
+    _catalogChanges.value++;
+    final ranked = rankSearchResults(
+      query,
+      byId.values,
+      descriptionOf: descriptionFor,
+    );
+    if (titles.isNotEmpty && ranked.isNotEmpty) {
+      _searchCache[query] = (
+        at: now,
+        ids: [for (final drama in ranked) drama.id],
+      );
+      while (_searchCache.length > 20) {
+        _searchCache.remove(_searchCache.keys.first);
+      }
+    }
+    return ranked;
+  }
+
+  Future<List<PublicTitle>> _remoteSearch(String query) async {
+    var appSucceeded = false;
+    if (!kIsWeb) {
+      try {
+        final result = await _appSearch(query);
+        if (result.titles.isNotEmpty) return result.titles;
+        appSucceeded = true;
+      } catch (_) {
+        // The website index is still an independent fallback.
+      }
+    }
+    try {
+      return await _websiteSearch(query);
+    } catch (_) {
+      // An authoritative empty App answer must not become a network warning
+      // just because the legacy website endpoint is also unhealthy.
+      if (appSucceeded) return const <PublicTitle>[];
+      rethrow;
+    }
+  }
+
+  Future<List<PublicTitle>> _websiteSearch(String query) async {
     final payload = await loadPublicSearch(query, 1);
     final result = await decodePublicSearch(json: payload);
     final titles = [...result.titles];
@@ -148,31 +224,36 @@ class Library extends ChangeNotifier {
         titles.addAll(page);
       }
     }
-    _addOnlineTitles(titles);
-    _catalogChanges.value++;
-    final ranked = rankSearchResults(
-      query,
-      byId.values,
-      descriptionOf: descriptionFor,
-    );
-    _searchCache[query] = (
-      at: now,
-      ids: [for (final drama in ranked) drama.id],
-    );
-    while (_searchCache.length > 20) {
-      _searchCache.remove(_searchCache.keys.first);
-    }
-    return ranked;
+    return titles;
   }
 
   /// Replaces one title after its complete app episode list has been fetched.
   /// The catalog order and the online/favorite maps remain untouched. The
   /// episode list is cached so playback still works after a cold start.
   void adopt(Drama drama) {
-    _hydratedSeries.add(drama.id);
     _hydrated[drama.id] = drama;
     _hydratedAt[drama.id] = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     byId = {...byId, drama.id: drama};
+    if (_hydrated.length > maxCachedSeries) {
+      final oldest = _hydratedAt.keys
+          .where((id) => id != drama.id)
+          .reduce((a, b) => _hydratedAt[a]! <= _hydratedAt[b]! ? a : b);
+      final evicted = _hydrated.remove(oldest)!;
+      _hydratedAt.remove(oldest);
+      if (!posters.containsKey(oldest)) {
+        // Retain title-level history signals without pinning its episode list.
+        byId[oldest] = Drama(
+          id: oldest,
+          title: evicted.title,
+          tags: evicted.tags,
+          cover: evicted.cover,
+          seriesGroup: evicted.seriesGroup,
+          seasonNumber: evicted.seasonNumber,
+          episodeCount: evicted.episodeCount,
+          episodes: const [],
+        );
+      }
+    }
     dramas = [for (final item in dramas) item.id == drama.id ? drama : item];
     downloadCatalog = [
       for (final item in downloadCatalog) item.id == drama.id ? drama : item,
@@ -193,7 +274,6 @@ class Library extends ChangeNotifier {
     _online.clear();
     _descriptions = const {};
     _popular = const [];
-    _hydratedSeries.clear();
     _hydrated.clear();
     _hydratedAt.clear();
     chartsUpdated = null;
@@ -385,25 +465,38 @@ class Library extends ChangeNotifier {
       for (final title in charts.titles) title.id: ?title.description,
     };
     _popular = charts.titles.map((title) => title.id).toList();
-    final retained = {..._popular, ...favorites.value};
+    final retained = {
+      ..._popular,
+      ...favorites.value,
+      for (final entry in history) entry.drama,
+    };
     for (final id
         in _online.keys.where((id) => !retained.contains(id)).toList()) {
-      if (_hydratedSeries.contains(id)) continue;
+      if (_hydrated.containsKey(id) || _seriesRequests.containsKey(id)) {
+        continue;
+      }
       _online.remove(id);
       byId.remove(id);
       publishers.remove(id);
     }
-    _addOnlineTitles(charts.titles);
+    _addOnlineTitles(charts.titles, fromChart: true);
     _catalogChanges.value++;
   }
 
-  void _addOnlineTitles(List<PublicTitle> titles) {
+  void _addOnlineTitles(List<PublicTitle> titles, {bool fromChart = false}) {
     final current = {...byId};
     final origins = {...publishers};
     for (final title in titles) {
       if (posters.containsKey(title.id)) continue;
+      if (!fromChart &&
+          _popular.contains(title.id) &&
+          _online.containsKey(title.id)) {
+        continue;
+      }
       _online[title.id] = title;
-      origins[title.id] = title.comic ? Publisher.comic : Publisher.hongguo;
+      if (fromChart || title.comic || !origins.containsKey(title.id)) {
+        origins[title.id] = title.comic ? Publisher.comic : Publisher.hongguo;
+      }
       // Keep published episode IDs from previously opened titles.
       if (current.containsKey(title.id)) continue;
       current[title.id] = Drama(
@@ -468,11 +561,13 @@ class Library extends ChangeNotifier {
           publishedIds: order.isEmpty ? null : order.toList(),
           episodes: episodes,
         );
-        _hydratedSeries.add(drama.id);
         _hydrated[drama.id] = drama;
         _hydratedAt[drama.id] = entry.savedAt;
         current[drama.id] = drama;
-        origins.putIfAbsent(drama.id, () => Publisher.hongguo);
+        origins.putIfAbsent(
+          drama.id,
+          () => entry.comic ? Publisher.comic : Publisher.hongguo,
+        );
         dramas = [
           for (final item in dramas) item.id == drama.id ? drama : item,
         ];
@@ -500,6 +595,7 @@ class Library extends ChangeNotifier {
             CachedSeries(
               drama: entry.value,
               savedAt: _hydratedAt[entry.key] ?? 0,
+              comic: publishers[entry.key] == Publisher.comic,
             ),
         ];
         await disk.setString(seriesCacheKey, encodeSeriesCache(snapshot));
@@ -573,43 +669,122 @@ class Library extends ChangeNotifier {
       .firstOrNull;
 
   List<Drama> seasonsFor(Drama drama) {
-    final group = drama.seriesGroup;
-    if (group == null) return [drama];
-    final publisher = publishers[drama.id];
-    return dramas
-        .where(
-          (season) =>
-              season.seriesGroup == group && publishers[season.id] == publisher,
-        )
-        .map(
-          (season) =>
-              season.id == catalogId(drama.id) ? drama : guestEdition(season),
-        )
-        .toList()
-      ..sort((a, b) => a.seasonNumber!.compareTo(b.seasonNumber!));
+    if (!identical(_seasonCatalog, byId)) {
+      _seasonCatalog = byId;
+      _seasonLists.clear();
+    }
+    return _seasonLists.putIfAbsent(drama.id, () {
+      final original = byId[catalogId(drama.id)] ?? drama;
+      final seasons = <int, List<Drama>>{};
+      for (final season in byId.values) {
+        if (catalogId(season.id) != season.id ||
+            publishers[season.id] != publishers[original.id] ||
+            !original.sharesSeries(season)) {
+          continue;
+        }
+        (seasons[season.seasonIdentity.number] ??= []).add(season);
+      }
+      final current = original.seasonIdentity.number;
+      // Multiple editions listed under the same name/season cannot identify a sequel.
+      if ((seasons[current]?.length ?? 0) > 1) return [drama];
+      return [
+        drama,
+        for (final entry in seasons.entries)
+          if (entry.key != current && entry.value.length == 1)
+            guestEdition(entry.value.single),
+      ]..sort(
+        (a, b) => a.seasonIdentity.number.compareTo(b.seasonIdentity.number),
+      );
+    });
   }
 
   Drama? neighboringSeason(Drama drama, int offset) {
     final seasons = seasonsFor(drama);
-    final index = seasons.indexWhere((season) => season.id == drama.id);
-    final target = index + offset;
-    return index >= 0 && target >= 0 && target < seasons.length
-        ? seasons[target]
+    final target = drama.seasonIdentity.number + offset;
+    return seasons.where((s) => s.seasonIdentity.number == target).singleOrNull;
+  }
+
+  Future<Drama?> followingSeason(Drama drama) async {
+    var next = neighboringSeason(drama, 1);
+    if (next == null && canLoadEpisodes(drama)) {
+      await searchOnline(drama.seasonIdentity.base);
+      next = neighboringSeason(drama, 1);
+    }
+    if (next != null &&
+        next.boundaryEpisode(first: true) == null &&
+        canLoadEpisodes(next)) {
+      next = await loadSeries(next);
+    }
+    return next != null && drama.adjacentSeasonEpisode(next, 1) != null
+        ? next
         : null;
   }
 
-  Future<List<Drama>> ranked() async {
-    final candidates = catalog;
+  Future<Drama> resumeSeason(Drama drama) async {
+    while (true) {
+      final last = latestPlayable(drama);
+      if (last == null || !last.completed) return drama;
+      final index = drama.episodes.indexWhere((e) => e.id == last.episode);
+      if (!drama.endsSeasonAt(index) ||
+          drama.episodes[index].replacesShorterCut(last)) {
+        return drama;
+      }
+      try {
+        final next = await followingSeason(drama);
+        if (next == null) return drama;
+        drama = next;
+      } catch (_) {
+        return drama;
+      }
+    }
+  }
+
+  Future<List<Drama>> ranked({
+    Publisher? publisher,
+    bool refresh = false,
+  }) async {
+    final candidates = catalog
+        .where((d) => publisher == null || publishers[d.id] == publisher)
+        .toList();
+    final ordered = await _rank(candidates);
+    // Rotate the lead within the strongest three results on an explicit refresh.
+    if (refresh &&
+        ordered.length > 1 &&
+        ordered.first.id == _featured[publisher]) {
+      final next = 1 + _random.nextInt(min(2, ordered.length - 1));
+      ordered.insert(0, ordered.removeAt(next));
+    }
+    if (ordered.isNotEmpty) _featured[publisher] = ordered.first.id;
+    return ordered;
+  }
+
+  Future<List<Drama>> _rank(List<Drama> candidates) async {
     final visible = {for (final d in candidates) d.id};
     // A watched title can leave the public chart while its cached metadata
     // still contributes to genre affinity. Keep those inputs out of the feed.
-    final watchedIds = {for (final p in history) catalogId(p.drama)}
-      ..removeAll(visible);
+    final watchedIds = {
+      for (final p in history)
+        if (p.watchedMs > 0) catalogId(p.drama),
+    };
+    final words = {
+      for (final id in watchedIds)
+        if (byId[id] case final title?)
+          ...titleBigrams(title.seasonIdentity.key),
+    };
+    Candidate candidate(Drama d) => Candidate(
+      id: d.id,
+      tags: [
+        ...d.tags,
+        if (words.isNotEmpty)
+          for (final word in titleBigrams(d.seasonIdentity.key))
+            if (words.contains(word)) '#$word',
+      ],
+    );
     final ids = await discoverTitles(
       candidates: [
-        for (final d in candidates) Candidate(id: d.id, tags: d.tags),
-        for (final id in watchedIds)
-          if (byId[id] case final drama?) Candidate(id: id, tags: drama.tags),
+        for (final d in candidates) candidate(d),
+        for (final id in watchedIds.difference(visible))
+          if (byId[id] case final drama?) candidate(drama),
       ],
       popular: _popular,
       seed: _random.nextInt(0x7fffffff),
@@ -630,22 +805,78 @@ class Library extends ChangeNotifier {
       ],
       now: DateTime.now().millisecondsSinceEpoch ~/ 1000,
     );
-    return [
+    final ordered = [
       for (final id in ids)
         if (visible.contains(id)) ?byId[id],
     ];
+    return ordered.isEmpty ? [...candidates] : ordered;
   }
 
-  Future<Drama?> nextDrama(Set<String> playedInSession) async {
-    final rankedTitles = await ranked();
-    return rankedTitles
-        .map(guestEdition)
-        .where(
-          (drama) =>
-              drama.fullEpisodes.isNotEmpty &&
-              !playedInSession.contains(drama.id),
-        )
-        .firstOrNull;
+  Future<Drama?> nextDrama(
+    Drama from,
+    Set<String> playedInSession, {
+    required bool Function() active,
+  }) async {
+    final base = from.seasonIdentity;
+    final clause = base.base.split(RegExp(r'[，,：:！？!?、。]')).first.trim();
+    final query = clause != base.base && clause.length >= 2
+        ? clause
+        : from.tags.firstOrNull;
+    if (canLoadEpisodes(from) && query != null && query.length >= 2) {
+      try {
+        await searchOnline(query);
+      } catch (_) {
+        /* Use the local catalog. */
+      }
+    }
+    if (!active()) return null;
+    (Publisher?, String) seriesKey(Drama d) =>
+        (publishers[d.id], d.seriesGroup ?? d.seasonIdentity.key);
+    final pool = <(Publisher?, String), Drama>{};
+    for (final item in [
+      ...catalog,
+      ..._online.keys.map((id) => byId[id]).nonNulls,
+    ]) {
+      final d = guestEdition(item);
+      if (catalogId(d.id) == catalogId(from.id) ||
+          from.sharesSeries(d) ||
+          (d.startingIndex() == null && !canLoadEpisodes(d))) {
+        continue;
+      }
+      final key = seriesKey(d);
+      final previous = pool[key];
+      if (previous == null ||
+          d.seasonIdentity.number < previous.seasonIdentity.number) {
+        pool[key] = d;
+      }
+    }
+    final ranked = await _rank(pool.values.toList());
+    final order = {for (final (i, d) in ranked.indexed) d.id: i};
+    final recent = {
+      for (final (i, id) in playedInSession.indexed)
+        if (byId[id] case final drama?) seriesKey(drama): i,
+    };
+    final related = relatedTitles(
+      from: from,
+      candidates: pool.values,
+      historyRank: order,
+      sessionRank: (d) => recent[seriesKey(d)] ?? -1,
+      random: _random,
+    );
+    var lookups = 0;
+    for (var next in related) {
+      if (!active()) return null;
+      if (next.startingIndex() == null) {
+        if (lookups++ >= 3) continue;
+        try {
+          next = await loadSeries(next);
+        } catch (_) {
+          continue;
+        }
+      }
+      if (active() && next.startingIndex() != null) return next;
+    }
+    return null;
   }
 
   Future<void> _persist() {

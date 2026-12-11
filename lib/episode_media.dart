@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart' show kIsWeb;
 
 import 'src/rust/api/library.dart';
+import 'season_identity.dart';
 
 final _hongguoEpisodeId = RegExp(r'^\d{4,25}$');
 
@@ -99,11 +100,8 @@ extension DramaPlayback on Drama {
   }
 
   int? adjacentSeasonEpisode(Drama adjacent, int offset) {
-    final number = seasonNumber;
-    if (number == null ||
-        seriesGroup == null ||
-        adjacent.seriesGroup != seriesGroup ||
-        adjacent.seasonNumber != number + offset) {
+    if (!sharesSeries(adjacent) ||
+        adjacent.seasonIdentity.number != seasonIdentity.number + offset) {
       return null;
     }
     return adjacent.boundaryEpisode(first: offset > 0);

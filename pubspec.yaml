@@ -1,7 +1,7 @@
 name: sableen
 description: 简繁中文短剧播放器
 publish_to: none
-version: 1.0.3+1
+version: 1.0.3+2
 
 environment:
   sdk: ^3.13.7
@@ -12,7 +12,7 @@ dependencies:
     sdk: flutter
   flutter_localizations:
     sdk: flutter
-  material_ui: ^1.12.0
+  material_ui: ^1.13.0
   dynamic_color: ^2.1.0
   rust_lib_sableen:
     path: rust_builder
@@ -23,7 +23,7 @@ dependencies:
   shared_preferences: ^2.5.6
   path_provider: ^2.1.6
   crypto: ^3.0.8
-  http: ^1.6.0
+  http: ^1.7.0
   web: ^1.1.2
   native_proxy_resolver: ^0.1.3
   url_launcher: ^6.3.3

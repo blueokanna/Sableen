@@ -220,6 +220,7 @@ class _PlaybackChromeState extends State<PlaybackChrome>
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
           backgroundColor: colors.primaryContainer,
           foregroundColor: colors.onPrimaryContainer,
+          shape: const StadiumBorder(),
         ),
         onPressed: widget.onPickEpisode,
         child: Row(
@@ -227,46 +228,58 @@ class _PlaybackChromeState extends State<PlaybackChrome>
           children: [
             const Icon(Icons.video_library_outlined, size: 19),
             const SizedBox(width: 10),
-            Text(episodeLabel),
             if (portrait) ...[
-              const Spacer(),
+              Expanded(child: Text(episodeLabel, textAlign: TextAlign.start)),
+              const SizedBox(width: 8),
               const Icon(Icons.chevron_right_rounded, size: 20),
-            ],
+            ] else
+              Flexible(child: Text(episodeLabel)),
           ],
         ),
       ),
     );
 
-    final footer = SingleChildScrollView(
-      primary: false,
-      padding: EdgeInsets.fromLTRB(portrait ? 4 : 12, 6, portrait ? 4 : 12, 0),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          metadata,
-          const SizedBox(height: 8),
-          if (portrait)
-            picker
-          else
-            Wrap(
-              spacing: 4,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [picker, ...widget.settings, ...widget.actions],
-            ),
-          widget.transport,
-        ],
-      ),
-    );
-    final controls = portrait && !highContrast
-        ? footer
-        : Material(
-            color: highContrast
-                ? colors.surface
-                : colors.surface.withValues(alpha: .88),
-            borderRadius: BorderRadius.circular(18),
-            child: footer,
-          );
+    Widget buildControls(bool sideActions) {
+      final footer = SingleChildScrollView(
+        primary: false,
+        padding: EdgeInsets.fromLTRB(
+          portrait ? 4 : 16,
+          10,
+          portrait ? 4 : 16,
+          0,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            metadata,
+            const SizedBox(height: 8),
+            if (portrait) picker,
+            if (!sideActions)
+              Wrap(
+                spacing: portrait ? 8 : 4,
+                runSpacing: portrait ? 8 : 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  if (!portrait) ...[picker, ...widget.settings],
+                  ...widget.actions,
+                ],
+              ),
+            widget.transport,
+          ],
+        ),
+      );
+      if (portrait && !highContrast) return footer;
+      return Material(
+        color: colors.surfaceContainer.withValues(
+          alpha: highContrast ? 1 : .94,
+        ),
+        borderRadius: BorderRadius.circular(24),
+        clipBehavior: Clip.antiAlias,
+        child: footer,
+      );
+    }
+
     final landscape = widget.onWatchLandscape;
 
     return AnimatedBuilder(
@@ -287,16 +300,40 @@ class _PlaybackChromeState extends State<PlaybackChrome>
                 builder: (context, constraints) {
                   final aspect = widget.videoAspectRatio;
                   final size = constraints.biggest;
+                  final gesture = MediaQuery.systemGestureInsetsOf(context);
+                  final minimum = EdgeInsets.fromLTRB(
+                    gesture.left.clamp(12.0, double.infinity),
+                    8,
+                    gesture.right.clamp(12.0, double.infinity),
+                    gesture.bottom.clamp(12.0, double.infinity),
+                  );
+                  final padding = MediaQuery.paddingOf(context);
+                  final safeSize = EdgeInsets.fromLTRB(
+                    padding.left.clamp(minimum.left, double.infinity),
+                    padding.top.clamp(minimum.top, double.infinity),
+                    padding.right.clamp(minimum.right, double.infinity),
+                    padding.bottom.clamp(minimum.bottom, double.infinity),
+                  ).deflateSize(size);
+                  final sideActions =
+                      portrait &&
+                      safeSize.height >=
+                          400 +
+                              MediaQuery.textScalerOf(context).scale(24) * 2 &&
+                      safeSize.width >= 260;
                   final pictureBottom = landscape != null && aspect != null
                       ? portraitWideVideoAlignment
                             .inscribe(
-                              Size(size.width, size.width / aspect),
+                              applyBoxFit(
+                                BoxFit.contain,
+                                Size(aspect, 1),
+                                size,
+                              ).destination,
                               Offset.zero & size,
                             )
                             .bottom
                       : null;
                   return SafeArea(
-                    minimum: const EdgeInsets.fromLTRB(12, 8, 12, 12),
+                    minimum: minimum,
                     child: CustomMultiChildLayout(
                       delegate: _PlaybackLayout(
                         portrait: portrait,
@@ -310,13 +347,13 @@ class _PlaybackChromeState extends State<PlaybackChrome>
                       children: [
                         LayoutId(
                           id: _PlaybackSlot.controls,
-                          child: _move(controls, 12),
+                          child: _move(buildControls(sideActions), 12),
                         ),
                         LayoutId(
                           id: _PlaybackSlot.back,
                           child: _move(widget.back, -8),
                         ),
-                        if (portrait && widget.actions.isNotEmpty)
+                        if (sideActions && widget.actions.isNotEmpty)
                           LayoutId(
                             id: _PlaybackSlot.actions,
                             child: _move(
@@ -324,7 +361,14 @@ class _PlaybackChromeState extends State<PlaybackChrome>
                                 primary: false,
                                 child: Column(
                                   mainAxisSize: MainAxisSize.min,
-                                  children: widget.actions,
+                                  spacing: 12,
+                                  children: [
+                                    for (final action in widget.actions)
+                                      SizedBox.square(
+                                        dimension: 48,
+                                        child: action,
+                                      ),
+                                  ],
                                 ),
                               ),
                               8,
@@ -336,8 +380,6 @@ class _PlaybackChromeState extends State<PlaybackChrome>
                             child: _move(
                               FilledButton.tonalIcon(
                                 style: FilledButton.styleFrom(
-                                  backgroundColor: const Color(0xd92b2b30),
-                                  foregroundColor: Colors.white,
                                   minimumSize: const Size(0, 48),
                                   padding: const EdgeInsets.symmetric(
                                     horizontal: 14,
@@ -397,18 +439,22 @@ class _PlaybackLayout extends MultiChildLayoutDelegate {
       Offset((size.width - controls.width) / 2, controlsTop),
     );
     if (hasChild(_PlaybackSlot.actions)) {
+      const actionsGap = 14.0;
       final actions = layoutChild(
         _PlaybackSlot.actions,
         BoxConstraints(
           maxWidth: size.width,
-          maxHeight: (controlsTop - minTop - gap).clamp(0.0, size.height),
+          maxHeight: (controlsTop - minTop - actionsGap).clamp(
+            0.0,
+            size.height,
+          ),
         ),
       );
       positionChild(
         _PlaybackSlot.actions,
         Offset(
           textDirection == TextDirection.ltr ? size.width - actions.width : 0,
-          controlsTop - actions.height - gap,
+          controlsTop - actions.height - actionsGap,
         ),
       );
     }

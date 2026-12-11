@@ -51,7 +51,7 @@ Future<String> _publicJson(
         bytes.add(chunk);
       }
       return utf8.decode(bytes.takeBytes());
-    })().timeout(const Duration(seconds: 28));
+    })().timeout(const Duration(seconds: 12));
   } finally {
     client.close();
   }

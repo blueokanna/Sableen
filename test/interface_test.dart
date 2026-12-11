@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ui' as ui;
 
 import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
@@ -10,7 +11,9 @@ import 'package:sableen/drama_shelf.dart';
 import 'package:sableen/home.dart';
 import 'package:sableen/library.dart';
 import 'package:sableen/playback_shortcuts.dart';
+import 'package:sableen/playback_window.dart';
 import 'package:sableen/preferences.dart';
+import 'package:sableen/series_cache.dart' show maxCachedSeries;
 import 'package:sableen/src/rust/api/discovery.dart'
     show PublicSearch, PublicTitle;
 import 'package:sableen/src/rust/api/library.dart'
@@ -42,6 +45,7 @@ class _Disk extends Fake implements SharedPreferencesAsync {
 
 class _DiscoveryApi extends Fake implements RustLibApi {
   final packed = <List<Progress>>[];
+  final rankings = <List<Candidate>>[];
   String? searchQuery;
 
   @override
@@ -91,7 +95,10 @@ class _DiscoveryApi extends Fake implements RustLibApi {
     required int now,
     required List<String> popular,
     required int seed,
-  }) async => [for (final title in candidates) title.id];
+  }) async {
+    rankings.add(candidates);
+    return [for (final title in candidates) title.id];
+  }
 
   @override
   Future<String> crateApiDiscoveryFetchPublicCharts() async =>
@@ -121,8 +128,95 @@ class _DiscoveryApi extends Fake implements RustLibApi {
 }
 
 void main() {
+  testWidgets(
+    'Android small-window preference and system authorization are independent',
+    (tester) async {
+      final disk = _Disk();
+      final preferences = Preferences(disk);
+      addTearDown(preferences.dispose);
+      final messenger = tester.binding.defaultBinaryMessenger;
+      final settingsRequests = <bool>[];
+      var allowed = false;
+      messenger.setMockMethodCallHandler(displayChannel, (call) async {
+        switch (call.method) {
+          case 'supportsPip':
+            return true;
+          case 'isPipAllowed':
+            return allowed;
+          case 'openAppSettings':
+            settingsRequests.add(call.arguments == true);
+            return true;
+        }
+        return null;
+      });
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(displayChannel, null),
+      );
+      await tester.pumpWidget(
+        MaterialApp(home: Settings(preferences, bottomInset: 20)),
+      );
+      final settings = find.text('系统应用权限');
+      await tester.scrollUntilVisible(settings, 240);
+      await tester.pumpAndSettle();
+      expect(find.text('未允许'), findsOneWidget);
+      final appSwitch = find.widgetWithText(SwitchListTile, '显示小窗播放入口');
+      await tester.ensureVisible(appSwitch);
+      await tester.tap(appSwitch);
+      await tester.pumpAndSettle();
+      expect(preferences.allowSmallWindow, isFalse);
+      expect(disk.values['allowSmallWindow'], 'false');
+      expect(find.text('未允许'), findsOneWidget);
+
+      await tester.tap(find.text('系统画中画授权'));
+      await tester.ensureVisible(settings);
+      await tester.tap(settings);
+      expect(settingsRequests, [true, false]);
+      allowed = true;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(find.text('已允许'), findsOneWidget);
+      expect(tester.widget<SwitchListTile>(appSwitch).value, isFalse);
+    },
+    variant: TargetPlatformVariant({TargetPlatform.android}),
+  );
+
   final api = _DiscoveryApi();
   setUpAll(() => RustLib.initMock(api: api));
+
+  test('Concurrent episode-list requests coalesce and long sessions release old lists', () async {
+    final pending = Completer<Drama>();
+    var requests = 0;
+    final library = Library(
+      _Disk(),
+      seriesLoader: (_) {
+        requests++;
+        return pending.future;
+      },
+    );
+    Drama drama(int id) => Drama(
+      id: '$id',
+      title: '远程$id',
+      tags: const [],
+      episodes: const [Episode(id: '10000', title: '第一集', url: '')],
+    );
+    final first = drama(0);
+    final a = library.loadSeries(first), b = library.loadSeries(first);
+    pending.complete(first);
+    expect(await a, first);
+    expect(await b, first);
+    expect(requests, 1);
+    for (var i = 1; i <= maxCachedSeries; ++i) {
+      library.adopt(drama(i));
+    }
+    expect(library.byId[first.id]?.title, first.title);
+    expect(library.byId[first.id]?.episodes, isEmpty);
+    expect(library.shouldRefreshSeries(first.id), isTrue);
+    expect(
+      library.byId.values.where((d) => d.episodes.isNotEmpty).length,
+      maxCachedSeries,
+    );
+  });
 
   testWidgets(
     'Motion keeps the active editor mounted and honors reduced motion',
@@ -198,12 +292,60 @@ void main() {
     },
   );
 
-  test('Remote search adds a keyword title to the local catalog', () async {
-    final library = Library(_Disk());
+  test('Remote search falls back to the website index', () async {
+    final library = Library(
+      _Disk(),
+      appSearch: (_) async => throw StateError('App search offline'),
+    );
     final results = await library.searchOnline('我只想当纨绔');
     expect(api.searchQuery, '我只想当纨绔:1');
     expect(results.first.title, '我只想当纨绔，却成一代权臣');
     expect(library.byId['7692348059732151321']?.episodeCount, 488);
+  });
+
+  test('An empty App page falls back to the website index', () async {
+    final library = Library(
+      _Disk(),
+      appSearch: (query) async => PublicSearch(
+        query: query,
+        page: 1,
+        total: 0,
+        pages: 1,
+        hasMore: false,
+        titles: const [],
+      ),
+    );
+    final results = await library.searchOnline('我只想当纨绔');
+    expect(api.searchQuery, '我只想当纨绔:1');
+    expect(results.first.title, '我只想当纨绔，却成一代权臣');
+  });
+
+  test('The signed App index feeds the same catalog', () async {
+    final library = Library(
+      _Disk(),
+      appSearch: (query) async => PublicSearch(
+        query: query,
+        page: 1,
+        total: 2,
+        pages: 1,
+        hasMore: false,
+        titles: const [
+          PublicTitle(
+            id: '7704310311649545278',
+            title: '我只想当纨绔，却成一代权臣第二季',
+            tags: ['古装'],
+            cover: null,
+            description: null,
+            episodeCount: 288,
+            guestKeys: [],
+            comic: false,
+          ),
+        ],
+      ),
+    );
+    final results = await library.searchOnline('我只想当纨绔');
+    expect(results.first.title, '我只想当纨绔，却成一代权臣第二季');
+    expect(library.byId['7704310311649545278']?.episodeCount, 288);
   });
 
   testWidgets('The theater gives the search keyboard its own space', (
@@ -366,7 +508,7 @@ void main() {
   });
 
   testWidgets(
-    'All shuffles the whole catalog and keeps its order across layout changes',
+    'All three channels rank and refresh from the local catalog while offline',
     (tester) async {
       final disk = _Disk();
       final library = Library(disk);
@@ -375,6 +517,10 @@ void main() {
           Drama(id: '$i', title: '剧目 $i', tags: const [], episodes: const []),
       ];
       library.byId = {for (final title in library.dramas) title.id: title};
+      library.publishers = {
+        for (final (i, d) in library.dramas.indexed)
+          d.id: Publisher.values[i % 2],
+      };
       await tester.pumpWidget(
         MaterialApp(
           home: Home(library: library, preferences: Preferences(disk)),
@@ -386,17 +532,95 @@ void main() {
           .titles
           .map((title) => title.id)
           .toList();
-      await tester.tap(find.widgetWithText(ChoiceChip, '全部'));
-      await tester.pumpAndSettle();
-      final first = order();
-      expect(first, unorderedEquals(library.byId.keys));
-      await tester.tap(find.byTooltip('切换为单列'));
-      await tester.pumpAndSettle();
-      expect(order(), first);
-      await tester.tap(find.byTooltip('换一批'));
-      await tester.pumpAndSettle();
-      expect(order(), unorderedEquals(first));
-      expect(order().first, isNot(first.first));
+      expect(find.byType(ChoiceChip), findsNWidgets(3));
+      expect(find.text('全部'), findsNothing);
+      for (final (label, publisher) in [
+        ('猜你喜欢', null),
+        ('红果短剧', Publisher.hongguo),
+        ('红果漫剧', Publisher.comic),
+      ]) {
+        await tester.tap(find.widgetWithText(ChoiceChip, label));
+        await tester.pumpAndSettle();
+        final first = order();
+        expect(
+          first,
+          unorderedEquals(
+            library.byId.keys.where(
+              (id) => publisher == null || library.publishers[id] == publisher,
+            ),
+          ),
+        );
+        final before = api.rankings.length;
+        await tester.tap(find.byTooltip('刷新推荐（使用缓存榜单）'));
+        await tester.pumpAndSettle();
+        expect(api.rankings.length, greaterThan(before));
+        expect(order(), unorderedEquals(first));
+        expect(order().first, isNot(first.first));
+      }
+    },
+  );
+
+  test('Playback speed survives restart and corrupted preferences use normal speed', () async {
+    final disk = _Disk();
+    final preferences = Preferences(disk);
+    for (final rate in [1.25, 1.5]) {
+      await preferences.save('playbackRate', rate.toString());
+      final restored = Preferences(disk);
+      await restored.restore();
+      expect(restored.playbackRate, rate);
+    }
+    disk.values['playbackRate'] = 'NaN';
+    await preferences.restore();
+    expect(preferences.playbackRate, 1);
+  });
+
+  test(
+    'Completed series lead to related on-demand titles across repeated cycles',
+    () async {
+      Drama drama(String id, String title, String tag) => Drama(
+        id: id,
+        title: title,
+        tags: [tag],
+        episodes: const [Episode(id: '1234567', title: '第一集', url: '')],
+      );
+      final season = drama('a', '纨绔世子，我的目标是娶公主', '古装');
+      final sequel = drama('b', '纨绔世子，我的目标是娶公主第二季', '古装');
+      final related = drama('c', '纨绔世子，调教大魏', '古装');
+      final other = drama('d', '厨房食谱', '厨房');
+      final library = Library(_Disk())
+        ..dramas = [season, sequel, related, other];
+      library.byId = {for (final d in library.dramas) d.id: d};
+      expect(await library.followingSeason(season), sequel);
+      expect(await library.followingSeason(sequel), isNull);
+      expect(
+        await library.nextDrama(sequel, {'a', 'b'}, active: () => true),
+        related,
+      );
+      expect(
+        await library.nextDrama(related, {'a', 'b', 'c'}, active: () => true),
+        season,
+      );
+      expect(
+        await library.nextDrama(sequel, {'a', 'b', 'c'}, active: () => false),
+        isNull,
+      );
+      library.history = [
+        Progress(
+          drama: season.id,
+          episode: season.episodes.first.id,
+          positionMs: 1000,
+          durationMs: 1000,
+          watchedMs: 800,
+          updated: 100,
+          completed: true,
+        ),
+      ];
+      expect(await library.resumeSeason(season), sequel);
+      await library.ranked();
+      expect(
+        api.rankings.last.firstWhere((d) => d.id == related.id).tags,
+        contains('#世子'),
+      );
     },
   );
 

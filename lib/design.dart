@@ -4,6 +4,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'theater_motion.dart';
+
 export 'theater_motion.dart';
 
 enum Glass { solid, blur, liquid, aero }
@@ -33,18 +35,19 @@ ButtonStyle glassIconStyle(
   Color? background,
   Color? foreground,
 }) {
+  final colors = Theme.of(context).colorScheme;
   return IconButton.styleFrom(
     backgroundColor:
         background ??
-        (MediaQuery.highContrastOf(context)
-            ? const Color(0xff202024)
-            : const Color(0x99202024)),
-    foregroundColor: foreground ?? Colors.white,
+        colors.surfaceContainerHigh.withValues(
+          alpha: MediaQuery.highContrastOf(context) ? 1 : .88,
+        ),
+    foregroundColor: foreground ?? colors.onSurface,
     fixedSize: const Size(48, 48),
     padding: EdgeInsets.zero,
     tapTargetSize: MaterialTapTargetSize.shrinkWrap,
     visualDensity: VisualDensity.standard,
-    shape: const CircleBorder(),
+    animationDuration: TheaterMotion.duration(context, Durations.short3),
   );
 }
 
@@ -56,7 +59,7 @@ Widget playerActionButton(
   bool selected = false,
   Color? background,
   Color? foreground,
-}) => IconButton(
+}) => IconButton.filledTonal(
   tooltip: tooltip,
   onPressed: onPressed,
   isSelected: selected,
@@ -64,8 +67,12 @@ Widget playerActionButton(
   icon: icon,
   style: glassIconStyle(
     context,
-    background: background,
-    foreground: foreground,
+    background:
+        background ??
+        (selected ? Theme.of(context).colorScheme.secondaryContainer : null),
+    foreground:
+        foreground ??
+        (selected ? Theme.of(context).colorScheme.onSecondaryContainer : null),
   ),
 );
 
@@ -184,6 +191,10 @@ ThemeData theaterTheme(
       contentPadding: const EdgeInsets.symmetric(horizontal: 16),
       minVerticalPadding: 10,
     ),
+    popupMenuTheme: PopupMenuThemeData(
+      color: scheme.surfaceContainerHigh,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+    ),
     chipTheme: ChipThemeData(
       shape: const StadiumBorder(),
       side: BorderSide(color: scheme.outlineVariant),
@@ -218,8 +229,9 @@ ThemeData theaterTheme(
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(28)),
       backgroundColor: scheme.surfaceContainerHigh,
     ),
-    bottomSheetTheme: const BottomSheetThemeData(
-      shape: RoundedRectangleBorder(
+    bottomSheetTheme: BottomSheetThemeData(
+      backgroundColor: scheme.surfaceContainerLow,
+      shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
       ),
       clipBehavior: Clip.antiAlias,

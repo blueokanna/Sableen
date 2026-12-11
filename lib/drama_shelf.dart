@@ -285,7 +285,12 @@ class DramaShelf extends StatelessWidget {
                             : () => onOpen(
                                 drama,
                                 image,
-                                progress == null ? null : ep,
+                                progress == null ||
+                                        progress.completed &&
+                                            (ep?.isPreview != true ||
+                                                ep?.playsHongguoApp == true)
+                                    ? null
+                                    : ep,
                               ),
                       ),
                     ),

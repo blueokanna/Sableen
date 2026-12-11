@@ -1,9 +1,12 @@
+import 'dart:ui' as ui;
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:sableen/design.dart';
 import 'package:sableen/episode_swipe.dart';
 import 'package:sableen/playback_chrome.dart';
 import 'package:sableen/playback_window.dart';
+import 'package:sableen/player_sheet.dart';
 
 void main() {
   test('Local landscape rotation also rotates system insets', () {
@@ -12,11 +15,114 @@ void main() {
         size: Size(400, 800),
         padding: EdgeInsets.fromLTRB(0, 38, 4, 16),
         viewInsets: EdgeInsets.only(bottom: 300),
+        displayFeatures: [
+          ui.DisplayFeature(
+            bounds: Rect.fromLTWH(0, 394, 400, 12),
+            type: ui.DisplayFeatureType.hinge,
+            state: ui.DisplayFeatureState.postureHalfOpened,
+          ),
+        ],
       ),
     );
     expect(rotated.size, const Size(800, 400));
     expect(rotated.padding, const EdgeInsets.fromLTRB(38, 4, 16, 0));
     expect(rotated.viewInsets, const EdgeInsets.only(right: 300));
+    expect(
+      rotated.displayFeatures.single.bounds,
+      const Rect.fromLTWH(394, 0, 12, 400),
+    );
+  });
+
+  test('A half-open zero-width fold still divides the viewport', () {
+    const folded = MediaQueryData(
+      size: Size(840, 660),
+      displayFeatures: [
+        ui.DisplayFeature(
+          bounds: Rect.fromLTWH(0, 400, 840, 0),
+          type: ui.DisplayFeatureType.fold,
+          state: ui.DisplayFeatureState.postureHalfOpened,
+        ),
+      ],
+    );
+    expect(playbackPane(folded), const Rect.fromLTWH(0, 0, 840, 400));
+  });
+
+  testWidgets('The playback viewport and picker stay in the same fold pane', (
+    tester,
+  ) async {
+    const size = Size(920, 800);
+    const pane = Rect.fromLTRB(324, 0, 920, 800);
+    const hinge = ui.DisplayFeature(
+      bounds: Rect.fromLTWH(300, 0, 24, 800),
+      type: ui.DisplayFeatureType.hinge,
+      state: ui.DisplayFeatureState.postureHalfOpened,
+    );
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = size;
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: theaterTheme(Brightness.dark, null, Palette.monet),
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context).copyWith(
+            padding: const EdgeInsets.only(left: 32, right: 26, bottom: 20),
+            systemGestureInsets: const EdgeInsets.only(left: 20, right: 22),
+            displayFeatures: const [hinge],
+          ),
+          child: child!,
+        ),
+        home: Builder(
+          builder: (context) => PlaybackViewport(
+            pane: playbackPane(MediaQuery.of(context)),
+            rotated: false,
+            child: Builder(
+              builder: (context) {
+                final local = MediaQuery.of(context);
+                expect(local.size, pane.size);
+                expect(
+                  local.padding,
+                  const EdgeInsets.only(right: 26, bottom: 20),
+                );
+                expect(
+                  local.systemGestureInsets,
+                  const EdgeInsets.only(right: 22),
+                );
+                return Material(
+                  child: PlaybackChrome(
+                    visible: true,
+                    portrait: true,
+                    back: const BackButton(),
+                    actions: const [],
+                    title: '折叠屏测试',
+                    episode: '第1集',
+                    settings: const [],
+                    transport: Slider(value: .5, onChanged: (_) {}),
+                    onPickEpisode: () => showPlayerSheet<void>(
+                      context: context,
+                      rotated: false,
+                      sidePanel: true,
+                      builder: (_) =>
+                          const SizedBox(height: 100, child: Text('分集列表')),
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+    final picker = find.byTooltip('选集');
+    expect(tester.getRect(picker).left, greaterThan(pane.left));
+    expect(tester.getRect(picker).right, lessThanOrEqualTo(pane.right - 26));
+    await tester.tap(picker);
+    await tester.pumpAndSettle();
+    final sheet = tester.getRect(find.byType(BottomSheet));
+    expect(sheet.left, greaterThanOrEqualTo(pane.left));
+    expect(sheet.right, lessThanOrEqualTo(pane.right));
+    expect(find.text('分集列表').hitTestable(), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('Episode swipes retain the video subtree and dispatch once', (
@@ -67,13 +173,16 @@ void main() {
   testWidgets('Reduced motion keeps the picture stationary during a swipe', (
     tester,
   ) async {
+    tester.platformDispatcher.accessibilityFeaturesTestValue =
+        const FakeAccessibilityFeatures(reduceMotion: true);
+    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
     var steps = 0;
     const key = ValueKey('picture');
     await tester.pumpWidget(
       Directionality(
         textDirection: TextDirection.ltr,
         child: MediaQuery(
-          data: const MediaQueryData(disableAnimations: true),
+          data: const MediaQueryData(),
           child: EpisodeSwipe(
             picture: const ColoredBox(key: key, color: Colors.black),
             enabled: true,
@@ -96,7 +205,14 @@ void main() {
     expect(steps, 1);
   });
 
-  for (final size in const [Size(320, 640), Size(720, 360), Size(1000, 700)]) {
+  for (final size in const [
+    Size(320, 640),
+    Size(360, 840),
+    Size(540, 700),
+    Size(720, 360),
+    Size(1180, 820),
+    Size(1960, 840),
+  ]) {
     testWidgets('Playback controls fit $size with scaled text', (tester) async {
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = size;
@@ -145,8 +261,9 @@ void main() {
   testWidgets(
     'Portrait controls stay near the bottom and keep landscape by the picture',
     (tester) async {
-      tester.view.devicePixelRatio = 1;
-      tester.view.physicalSize = const Size(360, 800);
+      tester.view.devicePixelRatio = 3.5;
+      tester.view.physicalSize = const Size(1272, 2772);
+      final viewport = tester.view.physicalSize / tester.view.devicePixelRatio;
       addTearDown(tester.view.resetDevicePixelRatio);
       addTearDown(tester.view.resetPhysicalSize);
       await tester.pumpWidget(
@@ -169,25 +286,50 @@ void main() {
                   tooltip: '收藏',
                   icon: const Icon(Icons.bookmark_outline),
                 ),
+                IconButton(
+                  onPressed: () {},
+                  tooltip: '下载',
+                  icon: const Icon(Icons.download_outlined),
+                ),
+                IconButton(
+                  onPressed: () {},
+                  tooltip: '更多',
+                  icon: const Icon(Icons.more_horiz_rounded),
+                ),
               ],
             ),
           ),
         ),
       );
       final picture = portraitWideVideoAlignment.inscribe(
-        const Size(360, 202.5),
-        const Rect.fromLTWH(0, 0, 360, 800),
+        Size(viewport.width, viewport.width * 9 / 16),
+        Offset.zero & viewport,
       );
       final landscape = tester.getRect(
         find.widgetWithText(FilledButton, '横屏观看'),
       );
       final picker = tester.getRect(find.byTooltip('选集'));
       final favorite = tester.getRect(find.byTooltip('收藏'));
+      final download = tester.getRect(find.byTooltip('下载'));
+      final more = tester.getRect(find.byTooltip('更多'));
       expect(landscape.top, closeTo(picture.bottom + 8, 1));
       expect(picker.top, greaterThan(650));
       expect(favorite.right, greaterThan(320));
-      expect(favorite.bottom, lessThan(picker.top));
-      expect(tester.getRect(find.byType(Slider)).bottom, closeTo(788, 1));
+      expect(
+        tester.getSize(
+          find.widgetWithIcon(IconButton, Icons.download_outlined),
+        ),
+        const Size.square(48),
+      );
+      expect(download.top - favorite.bottom, greaterThanOrEqualTo(12));
+      expect(more.top - download.bottom, greaterThanOrEqualTo(12));
+      expect(more.bottom, lessThan(picker.top));
+      final chevron = tester.getRect(find.byIcon(Icons.chevron_right_rounded));
+      expect(picker.right - chevron.right, closeTo(16, 1));
+      expect(
+        tester.getRect(find.byType(Slider)).bottom,
+        closeTo(viewport.height - 12, 1),
+      );
       expect(tester.getTopLeft(find.byType(BackButton)).dy, lessThan(24));
       expect(tester.takeException(), isNull);
     },

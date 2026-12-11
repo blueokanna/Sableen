@@ -13,6 +13,7 @@ mod medusa;
 mod playback;
 mod profile;
 mod proto;
+pub(crate) mod search;
 mod sign;
 mod spade;
 mod tt;

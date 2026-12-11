@@ -1,6 +1,6 @@
 [package]
 name = "rust_lib_sableen"
-version = "1.0.3"
+version = "1.0.4"
 edition = "2024"
 license-file = "../LICENSE"
 keywords = ["bvc2", "rust", "video", "ffi"]
@@ -19,7 +19,7 @@ path = "src/bin/web.rs"
 required-features = ["web-server"]
 
 [dependencies]
-flutter_rust_bridge = "=2.13.0"
+flutter_rust_bridge = "2.13.0"
 courierust = { version = "1.1.3", default-features = false }
 nextjson = { version = "0.1.5", features = ["derive"] }
 regex-lite = "0.1"

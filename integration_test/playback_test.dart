@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -11,10 +12,13 @@ import 'package:sableen/design.dart';
 import 'package:sableen/download_queue.dart';
 import 'package:sableen/drama_shelf.dart';
 import 'package:sableen/episode_media.dart';
+import 'package:sableen/episode_picker.dart';
 import 'package:sableen/home.dart';
 import 'package:sableen/library.dart';
 import 'package:sableen/offline.dart';
 import 'package:sableen/playback.dart';
+import 'package:sableen/playback_chrome.dart';
+import 'package:sableen/playback_window.dart';
 import 'package:sableen/player_open.dart';
 import 'package:sableen/preferences.dart';
 import 'package:sableen/src/rust/api/library.dart'
@@ -102,6 +106,162 @@ void main() {
     await initializePlayback();
   });
   tearDownAll(binding.platformDispatcher.clearSemanticsEnabledTestValue);
+  testWidgets('Channel ranking uses real watch time across publishers', (
+    _,
+  ) async {
+    const watched = Drama(
+      id: 'watched',
+      title: '王府世子',
+      tags: ['古装'],
+      episodes: [],
+    );
+    const similar = Drama(
+      id: 'similar',
+      title: '世子归来',
+      tags: ['古装'],
+      episodes: [],
+    );
+    const other = Drama(id: 'other', title: '都市晚餐', tags: ['都市'], episodes: []);
+    final library = Library(_TestPreferences())
+      ..dramas = [watched, other, similar];
+    library.byId = {for (final d in library.dramas) d.id: d};
+    library.publishers = {
+      watched.id: Publisher.comic,
+      similar.id: Publisher.hongguo,
+      other.id: Publisher.hongguo,
+    };
+    library.history = [
+      Progress(
+        drama: watched.id,
+        episode: '1',
+        watchedMs: 55000,
+        positionMs: 59000,
+        durationMs: 60000,
+        updated: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+        completed: false,
+      ),
+    ];
+    expect(
+      (await library.ranked(publisher: Publisher.hongguo)).map((d) => d.id),
+      ['similar', 'other'],
+    );
+    expect((await library.ranked()).first.id, 'similar');
+  });
+  if (const bool.fromEnvironment('SABLEEN_VERIFY_LIVE_SEASONS')) {
+    testWidgets('Live Hongguo index resolves consecutive seasons', (
+      tester,
+    ) async {
+      final framePolicy = binding.framePolicy;
+      binding.framePolicy = LiveTestWidgetsFlutterBindingFramePolicy.fullyLive;
+      addTearDown(() => binding.framePolicy = framePolicy);
+      final disk = _TestPreferences();
+      addTearDown(() => disk.clear(allowList: disk.keys));
+      final library = Library(disk);
+      await library.restore();
+      const title = '纨绔世子，我的目标是娶公主';
+      final results = await library.searchOnline('纨绔世子');
+      final first = await library.loadSeries(
+        results.firstWhere((d) => d.title == title),
+      );
+      final last = first.boundaryEpisode(first: false)!;
+      final preferences = Preferences(disk);
+      await preferences.save('playbackRate', '1.5');
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Theater(
+            library: library,
+            drama: first,
+            initial: last,
+            preferences: preferences,
+          ),
+        ),
+      );
+      var player = tester.widget<Video>(find.byType(Video)).controller.player;
+      PlaybackChrome chrome() =>
+          tester.widget<PlaybackChrome>(find.byType(PlaybackChrome));
+      Future<void> decoded(String label, bool Function() expected) async {
+        final time = Stopwatch()..start();
+        while (!expected() ||
+            player.state.position.inMilliseconds < 800 ||
+            (player.state.width ?? 0) <= 0) {
+          if (time.elapsed > const Duration(seconds: 110) ||
+              find.text('播放失败，重试').evaluate().isNotEmpty) {
+            fail(
+              '$label at ${player.state.position} of ${player.state.duration}',
+            );
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+        }
+        expect(player.state.rate, 1.5);
+        debugPrint(
+          '$label decoded at ${player.state.position} of ${player.state.duration}',
+        );
+      }
+
+      await decoded(
+        'Season one finale',
+        () => player.state.duration.inSeconds > 2,
+      );
+      final original = player.state.playlist.medias.single.uri;
+      await player
+          .seek(player.state.duration - const Duration(seconds: 3))
+          .timeout(const Duration(seconds: 15));
+      await decoded(
+        'Season two premiere',
+        () =>
+            player.state.playlist.medias.firstOrNull?.uri != original &&
+            chrome().title == '$title第二季' &&
+            library.neighboringSeason(first, 1)?.boundaryEpisode(first: true) !=
+                null &&
+            player.state.position.inSeconds < 10 &&
+            player.state.playing,
+      );
+      final next = library.neighboringSeason(first, 1)!;
+      expect(next.title, '$title第二季');
+      expect(
+        library.latest(first.id, first.episodes[last].id)?.completed,
+        isTrue,
+      );
+      debugPrint(
+        '${first.title} ${first.episodes[last].title} → ${next.title} ${next.episodes.first.title}, ${player.state.width}×${player.state.height}',
+      );
+      final restored = Preferences(disk);
+      await restored.restore();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Theater(
+            key: ValueKey(next.id),
+            library: library,
+            drama: next,
+            initial: next.boundaryEpisode(first: false)!,
+            preferences: restored,
+          ),
+        ),
+      );
+      player = tester.widget<Video>(find.byType(Video)).controller.player;
+      await decoded(
+        'Season two finale',
+        () => player.state.duration.inSeconds > 3,
+      );
+      await player
+          .seek(player.state.duration - const Duration(seconds: 3))
+          .timeout(const Duration(seconds: 15));
+      await decoded(
+        'Related premiere',
+        () =>
+            chrome().title != next.title &&
+            player.state.playing &&
+            player.state.position.inSeconds < 10,
+      );
+      expect(chrome().title, isNot(first.title));
+      debugPrint(
+        '${next.title} ${next.episodes.last.title} → ${chrome().title} ${chrome().episode}, ${player.state.width}×${player.state.height}',
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+      await library.pendingWrites;
+    }, timeout: const Timeout(Duration(minutes: 6)));
+  }
   if (const bool.fromEnvironment('SABLEEN_VERIFY_ALL_FULL_MEDIA')) {
     testWidgets('Each available full episode plays in the theater', (
       tester,
@@ -210,6 +370,8 @@ void main() {
       final fixture = await _materializeFixture(cencFixture);
       final size = await File(fixture).length();
       final sessions = <Uri>[];
+      final secondOpening = Completer<void>();
+      final releaseSecond = Completer<void>();
       Object? sessionError;
       Episode episode(String id) => Episode(
         id: id,
@@ -227,6 +389,10 @@ void main() {
           locale: hans,
           supportedLocales: const [hans, hant],
           localizationsDelegates: GlobalMaterialLocalizations.delegates,
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(context).copyWith(accessibleNavigation: true),
+            child: child!,
+          ),
           home: Theater(
             library: library,
             drama: Drama(
@@ -237,6 +403,10 @@ void main() {
             ),
             initial: 0,
             openCenc: (file, local) async {
+              if (file.id == '2' && !secondOpening.isCompleted) {
+                secondOpening.complete();
+                await releaseSecond.future;
+              }
               try {
                 if (local != null) throw StateError('Unexpected offline media');
                 final url = await openCencPlayback(
@@ -257,7 +427,38 @@ void main() {
       );
       final player = tester.widget<Video>(find.byType(Video)).controller.player;
       final native = player.platform as NativePlayer;
+      await player.setRate(.15);
       final deadline = Stopwatch()..start();
+      final picker = find.byType(EpisodePicker);
+      final timeline = find.byType(Slider);
+      try {
+        while (timeline.evaluate().isNotEmpty && !secondOpening.isCompleted) {
+          if (deadline.elapsed > const Duration(seconds: 15)) {
+            fail(
+              'The playback controls did not hide while the first episode was playing',
+            );
+          }
+          await tester.pump(const Duration(milliseconds: 50));
+        }
+        expect(secondOpening.isCompleted, isFalse);
+        expect(player.state.playing, isTrue);
+        while (!secondOpening.isCompleted) {
+          if (sessionError != null) {
+            fail('Opening the fixture failed: $sessionError');
+          }
+          if (deadline.elapsed > const Duration(seconds: 30)) {
+            fail('Playback never started opening the second episode');
+          }
+          expect(picker, findsNothing);
+          await tester.pump(const Duration(milliseconds: 50));
+        }
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 500));
+        expect(timeline, findsNothing);
+        expect(picker, findsNothing);
+      } finally {
+        releaseSecond.complete();
+      }
       while (sessions.length < 2 ||
           player.state.width != 48 ||
           player.state.position.inMilliseconds == 0) {
@@ -275,6 +476,8 @@ void main() {
           );
         }
         await tester.pump(const Duration(milliseconds: 50));
+        expect(timeline, findsNothing);
+        expect(picker, findsNothing);
       }
       final uri = Uri.parse(player.state.playlist.medias.single.uri);
       final hwdec = await native.getProperty('hwdec-current');
@@ -308,6 +511,42 @@ void main() {
 
       expect(await status(sessions.first), 404);
       expect(await status(uri), 200);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyK);
+      await tester.pumpAndSettle();
+      expect(player.state.playing, isFalse);
+      expect(timeline.hitTestable(), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyC);
+      await tester.pumpAndSettle();
+      expect(timeline, findsNothing);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyC);
+      await tester.pumpAndSettle();
+      expect(timeline.hitTestable(), findsOneWidget);
+      await tester.tap(find.byTooltip('选集'));
+      await tester.pumpAndSettle();
+      expect(picker, findsOneWidget);
+      Navigator.of(tester.element(picker)).pop();
+      await tester.pumpAndSettle();
+      if (Platform.isAndroid &&
+          const bool.fromEnvironment('SABLEEN_VERIFY_ANDROID_ROTATION')) {
+        expect(await smallWindowAllowed(), isNotNull);
+        final theater = find.byType(Theater);
+        final rotate = find.widgetWithText(FilledButton, '横屏观看');
+        expect(rotate.hitTestable(), findsOneWidget);
+        await tester.tap(rotate);
+        final rotating = Stopwatch()..start();
+        while (MediaQuery.orientationOf(tester.element(theater)) !=
+            Orientation.landscape) {
+          if (rotating.elapsed > const Duration(seconds: 8)) {
+            fail('The Android window never rotated to landscape');
+          }
+          await tester.pump(const Duration(milliseconds: 80));
+        }
+        expect(
+          tester.widget<Video>(find.byType(Video)).controller.player,
+          same(player),
+        );
+        expect(timeline.hitTestable(), findsOneWidget);
+      }
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump();
       final closing = Stopwatch()..start();
@@ -319,72 +558,144 @@ void main() {
       }
       await library.pendingWrites;
     });
-    testWidgets('Native theater recovers CENC playback after a silent origin', (
-      tester,
-    ) async {
-      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-      addTearDown(() => server.close(force: true));
-      var requests = 0;
-      server.listen((request) {
-        requests++;
-      });
-      final silent = 'http://127.0.0.1:${server.port}/silent.mp4';
-      final fixture = await _materializeFixture(cencFixture);
-      final size = await File(fixture).length();
-      final disk = _TestPreferences();
-      addTearDown(() => disk.clear(allowList: disk.keys));
-      final library = Library(disk);
-      var opens = 0;
+    testWidgets(
+      'Native theater recovers after a silent origin and a transient open failure',
+      (tester) async {
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(() => server.close(force: true));
+        var requests = 0;
+        server.listen((request) {
+          requests++;
+        });
+        final silent = 'http://127.0.0.1:${server.port}/silent.mp4';
+        final fixture = await _materializeFixture(cencFixture);
+        final size = await File(fixture).length();
+        final disk = _TestPreferences();
+        addTearDown(() => disk.clear(allowList: disk.keys));
+        final library = Library(disk);
+        var opens = 0;
+        final preferences = Preferences(disk);
+        await preferences.save('playbackRate', '1.25');
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Theater(
+              library: library,
+              preferences: preferences,
+              drama: const Drama(
+                id: 'stall',
+                title: 'CENC',
+                tags: [],
+                episodes: [
+                  Episode(
+                    id: '1',
+                    title: 'CENC',
+                    url: 'https://example.org/test.mp4',
+                    durationMs: 1000,
+                    listedMs: 1000,
+                  ),
+                ],
+              ),
+              initial: 0,
+              openCenc: (_, _) async {
+                if (++opens == 1) return silent;
+                if (opens == 2) {
+                  throw const SocketException(
+                    'Connection interrupted during lookup',
+                  );
+                }
+                return openCencPlayback(
+                  source: fixture,
+                  size: size,
+                  proxyRoute: 'DIRECT',
+                  keysJson: '{"101112131415161718191a1b1c1d1e1f":"000102030405060708090a0b0c0d0e0f"}',
+                );
+              },
+            ),
+          ),
+        );
+        final player = tester
+            .widget<Video>(find.byType(Video))
+            .controller
+            .player;
+        final deadline = Stopwatch()..start();
+        while (player.state.width != 48 ||
+            player.state.position <= Duration.zero) {
+          if (deadline.elapsed > const Duration(seconds: 45)) {
+            fail(
+              'Silent origin recovery timed out ($requests requests, $opens opens)',
+            );
+          }
+          expect(find.text('播放失败，重试'), findsNothing);
+          await tester.pump(const Duration(milliseconds: 100));
+        }
+        expect(requests, greaterThan(0));
+        expect(opens, 3);
+        expect(player.state.rate, 1.25);
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+        await library.pendingWrites;
+      },
+      timeout: const Timeout(Duration(seconds: 60)),
+    );
+  }
+  testWidgets(
+    'Native theater cancels pending retries on pause, episode change and exit',
+    (tester) async {
+      final opens = <String>[];
+      final retrying = find.byWidgetPredicate(
+        (w) => w is Semantics && w.properties.label == '正在重新加载',
+      );
+      Future<void> waitForRetry() async {
+        final clock = Stopwatch()..start();
+        while (retrying.evaluate().isEmpty) {
+          if (clock.elapsed > const Duration(seconds: 6)) {
+            fail('Missing retry status after $opens');
+          }
+          await tester.pump(const Duration(milliseconds: 25));
+        }
+      }
+
       await tester.pumpWidget(
         MaterialApp(
           home: Theater(
-            library: library,
+            library: Library(_TestPreferences()),
             drama: const Drama(
-              id: 'stall',
-              title: 'CENC',
+              id: 'cancel',
+              title: '重试',
               tags: [],
               episodes: [
-                Episode(
-                  id: '1',
-                  title: 'CENC',
-                  url: 'https://example.org/test.mp4',
-                  durationMs: 1000,
-                  listedMs: 1000,
-                ),
+                Episode(id: '11111', title: '第一集', url: ''),
+                Episode(id: '22222', title: '第二集', url: ''),
               ],
             ),
             initial: 0,
-            openCenc: (_, _) async {
-              if (++opens == 1) return silent;
-              return openCencPlayback(
-                source: fixture,
-                size: size,
-                proxyRoute: 'DIRECT',
-                keysJson: '{"101112131415161718191a1b1c1d1e1f":"000102030405060708090a0b0c0d0e0f"}',
-              );
+            openCenc: (episode, _) async {
+              opens.add(episode.id);
+              throw const SocketException('Temporary connection failure');
             },
           ),
         ),
       );
-      final player = tester.widget<Video>(find.byType(Video)).controller.player;
-      final deadline = Stopwatch()..start();
-      while (player.state.width != 48 ||
-          player.state.position <= Duration.zero) {
-        if (deadline.elapsed > const Duration(seconds: 45)) {
-          fail(
-            'Silent origin recovery timed out ($requests requests, $opens opens)',
-          );
+      await waitForRetry();
+      await tester.tap(find.byKey(const ValueKey('center-playback')));
+      await tester.pump(const Duration(milliseconds: 1250));
+      expect(opens, ['11111']);
+      await tester.tap(find.text('播放失败，重试'));
+      await waitForRetry();
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      final clock = Stopwatch()..start();
+      while (opens.last != '22222') {
+        if (clock.elapsed > const Duration(seconds: 5)) {
+          fail('Episode selection did not replace the pending retry');
         }
-        expect(find.text('播放失败，重试'), findsNothing);
-        await tester.pump(const Duration(milliseconds: 100));
+        await tester.pump(const Duration(milliseconds: 25));
       }
-      expect(requests, greaterThan(0));
-      expect(opens, 2);
+      await waitForRetry();
       await tester.pumpWidget(const SizedBox.shrink());
-      await tester.pump();
-      await library.pendingWrites;
-    }, timeout: const Timeout(Duration(seconds: 60)));
-  }
+      await tester.pump(const Duration(milliseconds: 1250));
+      expect(opens, ['11111', '11111', '22222']);
+    },
+  );
   if (const bool.fromEnvironment('SABLEEN_VERIFY_PUBLISHER_STREAM')) {
     for (final catalogId in ['7706512650816982040', '7701935931787316286']) {
       testWidgets(
@@ -514,8 +825,6 @@ void main() {
             home: Home(library: library, preferences: Preferences(disk)),
           ),
         );
-        await tester.pumpAndSettle();
-        await tester.tap(find.widgetWithText(ChoiceChip, '全部'));
         await tester.pumpAndSettle();
         final title = find.text(drama.title);
         await tester.scrollUntilVisible(
@@ -680,8 +989,6 @@ void main() {
         markTestSkipped('Every bundled title has a native playback entry');
         return;
       }
-      await tester.tap(find.widgetWithText(ChoiceChip, '全部'));
-      await tester.pumpAndSettle();
       await tester.enterText(
         find.byType(EditableText).first,
         unavailable.title,

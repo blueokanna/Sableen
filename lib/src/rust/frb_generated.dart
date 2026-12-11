@@ -73,7 +73,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => -313711763;
+  int get rustContentHash => 2107748651;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -183,6 +183,12 @@ abstract class RustLibApi extends BaseApi {
   Future<HongguoPlayback> crateApiHongguoResolveHongguoPlayback({
     required String profileJson,
     required String episodeId,
+    required String proxyRoute,
+  });
+
+  Future<HongguoSearch> crateApiHongguoSearchHongguo({
+    required String profileJson,
+    required String query,
     required String proxyRoute,
   });
 
@@ -959,6 +965,43 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  Future<HongguoSearch> crateApiHongguoSearchHongguo({
+    required String profileJson,
+    required String query,
+    required String proxyRoute,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(profileJson, serializer);
+          sse_encode_String(query, serializer);
+          sse_encode_String(proxyRoute, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 23,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_hongguo_search,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiHongguoSearchHongguoConstMeta,
+        argValues: [profileJson, query, proxyRoute],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiHongguoSearchHongguoConstMeta =>
+      const TaskConstMeta(
+        debugName: "search_hongguo",
+        argNames: ["profileJson", "query", "proxyRoute"],
+      );
+
+  @override
   Future<String> crateApiHongguoStartHongguoPlayback({
     required String token,
     required String proxyRoute,
@@ -972,7 +1015,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 23,
+            funcId: 24,
             port: port_,
           );
         },
@@ -1005,7 +1048,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 24,
+            funcId: 25,
             port: port_,
           );
         },
@@ -1039,7 +1082,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 25,
+            funcId: 26,
             port: port_,
           );
         },
@@ -1070,7 +1113,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 26,
+            funcId: 27,
             port: port_,
           );
         },
@@ -1198,6 +1241,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       bytes: dco_decode_u_32(arr[3]),
       durationMs: dco_decode_u_32(arr[4]),
       encrypted: dco_decode_bool(arr[5]),
+    );
+  }
+
+  @protected
+  HongguoSearch dco_decode_hongguo_search(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 2)
+      throw Exception('unexpected arr length: expect 2 but see ${arr.length}');
+    return HongguoSearch(
+      profileJson: dco_decode_String(arr[0]),
+      resultsJson: dco_decode_String(arr[1]),
     );
   }
 
@@ -1556,6 +1611,17 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       bytes: var_bytes,
       durationMs: var_durationMs,
       encrypted: var_encrypted,
+    );
+  }
+
+  @protected
+  HongguoSearch sse_decode_hongguo_search(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_profileJson = sse_decode_String(deserializer);
+    var var_resultsJson = sse_decode_String(deserializer);
+    return HongguoSearch(
+      profileJson: var_profileJson,
+      resultsJson: var_resultsJson,
     );
   }
 
@@ -1980,6 +2046,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_u_32(self.bytes, serializer);
     sse_encode_u_32(self.durationMs, serializer);
     sse_encode_bool(self.encrypted, serializer);
+  }
+
+  @protected
+  void sse_encode_hongguo_search(HongguoSearch self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.profileJson, serializer);
+    sse_encode_String(self.resultsJson, serializer);
   }
 
   @protected

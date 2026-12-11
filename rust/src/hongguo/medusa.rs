@@ -148,6 +148,7 @@ pub struct Input {
     query_sm3: [u8; 32],
     digest: [u8; 20],
     ts: u32,
+    variant: u32,
 }
 
 impl Input {
@@ -159,7 +160,12 @@ impl Input {
             query_sm3,
             digest,
             ts,
+            variant: super::f13::variant(&query_sm3, &body_md5, ts),
         })
+    }
+
+    pub fn variant(&self) -> u32 {
+        self.variant
     }
 }
 

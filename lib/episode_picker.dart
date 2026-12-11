@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'design.dart';
 import 'episode_media.dart';
+import 'season_identity.dart';
 import 'playback_labels.dart';
 import 'player_sheet.dart';
 import 'src/rust/api/discovery.dart';
@@ -150,6 +151,7 @@ class _EpisodePickerState extends State<EpisodePicker> {
     final fullCount = season.fullEpisodes.length;
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
+    final heading = choosingSeason ? '系列全季' : season.title;
     final countLabel = [
       if (season.episodeCount case final count?) '全 $count 集',
       if (fullCount > 0) '正片 $fullCount 集',
@@ -158,7 +160,7 @@ class _EpisodePickerState extends State<EpisodePicker> {
     String range(int i) =>
         '${i * pageSize + 1}–${math.min((i + 1) * pageSize, order.length)}';
     return MotionIn(
-      key: ValueKey((season.id, group, choosingSeason, choosingGroup)),
+      key: ValueKey((season.id, group, choosingSeason)),
       from: const Offset(0, 8),
       child: CustomScrollView(
         primary: false,
@@ -166,22 +168,29 @@ class _EpisodePickerState extends State<EpisodePicker> {
         slivers: [
           SliverToBoxAdapter(
             child: Padding(
-              padding: const EdgeInsetsDirectional.fromSTEB(16, 8, 16, 8),
+              padding: const EdgeInsetsDirectional.fromSTEB(20, 20, 20, 12),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Semantics(
                     header: true,
-                    child: Text(
-                      choosingSeason ? '系列全季' : season.title,
-                      style: theme.textTheme.titleLarge,
-                      maxLines: 3,
-                      overflow: TextOverflow.ellipsis,
+                    child: Tooltip(
+                      message: heading,
+                      excludeFromSemantics: true,
+                      child: Text(
+                        heading,
+                        style: theme.textTheme.titleLarge?.copyWith(
+                          fontWeight: FontWeight.w700,
+                          height: 1.22,
+                        ),
+                        maxLines: 3,
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ),
                   ),
                   if (!choosingSeason && countLabel.isNotEmpty)
                     Padding(
-                      padding: const EdgeInsets.only(top: 4),
+                      padding: const EdgeInsets.only(top: 8),
                       child: Semantics(
                         container: true,
                         child: Text(
@@ -192,22 +201,42 @@ class _EpisodePickerState extends State<EpisodePicker> {
                         ),
                       ),
                     ),
-                  if (!choosingSeason)
+                  if (!choosingSeason) ...[
+                    const SizedBox(height: 8),
                     Wrap(
-                      spacing: 4,
+                      spacing: 8,
+                      runSpacing: 4,
                       crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
                         if (order.length > pageSize)
-                          TextButton.icon(
+                          FilledButton.tonal(
+                            style: FilledButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 14,
+                              ),
+                              shape: const StadiumBorder(),
+                            ),
                             onPressed: () =>
                                 setState(() => choosingGroup = !choosingGroup),
-                            iconAlignment: IconAlignment.end,
-                            icon: Icon(
-                              choosingGroup
-                                  ? Icons.expand_less
-                                  : Icons.expand_more,
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Flexible(child: Text(range(group))),
+                                const SizedBox(width: 8),
+                                AnimatedRotation(
+                                  turns: choosingGroup ? .5 : 0,
+                                  duration: TheaterMotion.duration(
+                                    context,
+                                    Durations.short4,
+                                  ),
+                                  curve: Easing.emphasizedDecelerate,
+                                  child: const Icon(
+                                    Icons.expand_more_rounded,
+                                    size: 20,
+                                  ),
+                                ),
+                              ],
                             ),
-                            label: Text(range(group)),
                           ),
                         if (description != null || widget.castFor != null)
                           IconButton(
@@ -222,6 +251,7 @@ class _EpisodePickerState extends State<EpisodePicker> {
                         ),
                       ],
                     ),
+                  ],
                 ],
               ),
             ),
@@ -263,7 +293,7 @@ class _EpisodePickerState extends State<EpisodePicker> {
                     label: Text(
                       choosingSeason
                           ? context.zh('返回选集', '返回選集')
-                          : '第 ${season.seasonNumber} 季 · 系列全季',
+                          : '第 ${season.seasonIdentity.number} 季 · 系列全季',
                     ),
                   ),
                 ),
@@ -278,12 +308,18 @@ class _EpisodePickerState extends State<EpisodePicker> {
                       final next = widget.seasons[index];
                       return ListTile(
                         selected: next.id == season.id,
-                        leading: Icon(
+                        trailing: Icon(
                           next.id == season.id
                               ? Icons.check_rounded
                               : Icons.video_library_outlined,
                         ),
-                        title: Text('第 ${next.seasonNumber} 季 · ${next.title}'),
+                        title: Text(
+                          next.seasonNumber == null
+                              ? next.title
+                              : '第 ${next.seasonNumber} 季 · ${next.title}',
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                        ),
                         subtitle: Text(episodeCoverageLabel(context, next)),
                         onTap: () => setState(() {
                           season = next;
@@ -369,17 +405,19 @@ class _EpisodePickerState extends State<EpisodePicker> {
                         selected: index != null && index == selected,
                         selectedTileColor: colors.secondaryContainer,
                         selectedColor: colors.onSecondaryContainer,
-                        leading: Icon(
-                          index == null
-                              ? Icons.list_alt_outlined
-                              : index == selected
-                              ? Icons.play_arrow_rounded
-                              : Icons.play_circle_outline,
-                        ),
+                        trailing: index == null
+                            ? null
+                            : Icon(
+                                index == selected
+                                    ? Icons.play_arrow_rounded
+                                    : Icons.play_circle_outline,
+                              ),
                         title: Text(
                           index == null
                               ? '第${start + row + 1}集'
                               : episodes[index].title,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
                         ),
                         subtitle: details.isEmpty
                             ? null

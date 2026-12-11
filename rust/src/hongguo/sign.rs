@@ -87,6 +87,7 @@ pub fn device_pairs(profile: &Profile) -> Vec<(String, String)> {
 pub struct Signed {
     pub query: String,
     pub headers: Vec<(String, String)>,
+    pub ticket: String,
 }
 
 /// Signs a non-playback request with the standard player query layout.
@@ -125,7 +126,11 @@ pub fn sign_standard(
             ),
             ("x-ss-stub".into(), hex::encode_upper(hash::md5(body))),
         ];
-        return Ok(Signed { query, headers });
+        return Ok(Signed {
+            query,
+            headers,
+            ticket: ticket.to_string(),
+        });
     }
     Err("standard request signing branch unavailable".into())
 }
@@ -158,9 +163,109 @@ pub fn sign(profile: &Profile, body: &[u8], now_millis: i64) -> Result<Signed, S
             ),
             ("x-ss-stub".into(), hex::encode_upper(hash::md5(body))),
         ];
-        return Ok(Signed { query, headers });
+        return Ok(Signed {
+            query,
+            headers,
+            ticket: now_millis.to_string(),
+        });
     }
     Err("playback signing branch unavailable".into())
+}
+
+/// Signed App keyword search. The search API uses the 7.2.2.32 request layout,
+/// keeps `ts` fixed while the ticket advances and requires the branch-0 digest.
+/// The query order is part of the signature.
+pub fn sign_search(
+    profile: &Profile,
+    keyword: &str,
+    offset: u64,
+    search_id: &str,
+    passback: &str,
+    now_millis: i64,
+) -> Result<Signed, String> {
+    use base64::Engine as _;
+    let ts = u32::try_from(now_millis / 1000).map_err(|_| "system clock is out of range")?;
+    let mut values = vec![
+        ("ac".into(), "wifi".into()),
+        ("channel".into(), "update_64".into()),
+        ("aid".into(), "8662".into()),
+        ("app_name".into(), "novelread".into()),
+        ("version_code".into(), "72232".into()),
+        ("version_name".into(), "7.2.2.32".into()),
+        ("device_platform".into(), "android".into()),
+        ("os".into(), "android".into()),
+        ("ssmix".into(), "a".into()),
+        ("device_type".into(), "25053RT47C".into()),
+        ("device_brand".into(), "Redmi".into()),
+        ("language".into(), "zh".into()),
+        ("os_api".into(), "36".into()),
+        ("os_version".into(), "16".into()),
+        ("manifest_version_code".into(), "72232".into()),
+        ("resolution".into(), "1280*2772".into()),
+        ("dpi".into(), "520".into()),
+        ("update_version_code".into(), "72232".into()),
+        ("host_abi".into(), "arm64-v8a".into()),
+        ("dragon_device_type".into(), "phone".into()),
+        ("pv_player".into(), "72232".into()),
+        ("compliance_status".into(), "0".into()),
+        ("need_personal_recommend".into(), "1".into()),
+        ("player_so_load".into(), "1".into()),
+        ("is_android_pad_screen".into(), "0".into()),
+        ("iid".into(), profile.install_id.clone()),
+        ("device_id".into(), profile.device_id.clone()),
+        ("cdid".into(), profile.cdid.clone()),
+        ("query".into(), keyword.chars().take(80).collect()),
+        ("count".into(), "20".into()),
+        ("tab_type".into(), "11".into()),
+        ("bookshelf_search_plan".into(), "4".into()),
+        ("use_correct".into(), "true".into()),
+        ("user_is_login".into(), "0".into()),
+    ];
+    if !search_id.is_empty() {
+        values.push(("search_id".into(), search_id.to_owned()));
+    }
+    if !passback.is_empty() {
+        values.push(("passback".into(), passback.to_owned()));
+    }
+    values.push(("offset".into(), offset.to_string()));
+    values.push(("ts".into(), ts.to_string()));
+    values.push(("_rticket".into(), String::new()));
+    let ticket_slot = values.len() - 1;
+    for ticket_offset in 0..4096i64 {
+        let ticket = now_millis + ticket_offset;
+        values[ticket_slot].1 = ticket.to_string();
+        let query = encode_query(&values);
+        let Some(input) = medusa::Input::new(&query, None, ts) else {
+            continue;
+        };
+        if input.variant() != 12 {
+            continue;
+        }
+        let random = entropy()?;
+        let env = medusa::Env::for_request(&query, &profile.device_id, ticket);
+        let headers = vec![
+            ("x-khronos".into(), ts.to_string()),
+            ("x-helios".into(), helios::helios(ts, random.helios)),
+            (
+                "x-medusa".into(),
+                medusa::assemble(&input, &profile.device_id, &env, random.medusa),
+            ),
+            (
+                "x-argus".into(),
+                base64::engine::general_purpose::STANDARD.encode(ts.to_le_bytes()),
+            ),
+            (
+                "x-ladon".into(),
+                base64::engine::general_purpose::STANDARD.encode(ts.to_be_bytes()),
+            ),
+        ];
+        return Ok(Signed {
+            query,
+            headers,
+            ticket: ticket.to_string(),
+        });
+    }
+    Err("App search signing branch unavailable".into())
 }
 
 struct Entropy {

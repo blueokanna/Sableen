@@ -7,6 +7,16 @@ import '../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
+Future<HongguoSearch> searchHongguo({
+  required String profileJson,
+  required String query,
+  required String proxyRoute,
+}) => RustLib.instance.api.crateApiHongguoSearchHongguo(
+  profileJson: profileJson,
+  query: query,
+  proxyRoute: proxyRoute,
+);
+
 /// Registers an anonymous device when needed, asks the player API for the
 /// episode, and derives the content key. No media is fetched yet.
 Future<HongguoPlayback> resolveHongguoPlayback({
@@ -118,6 +128,26 @@ class HongguoPlayback {
           bytes == other.bytes &&
           durationMs == other.durationMs &&
           encrypted == other.encrypted;
+}
+
+/// One page of App keyword search. `results_json` uses the same shape as the
+/// public website result, so Flutter ranking and catalog adoption stay shared.
+class HongguoSearch {
+  final String profileJson;
+  final String resultsJson;
+
+  const HongguoSearch({required this.profileJson, required this.resultsJson});
+
+  @override
+  int get hashCode => profileJson.hashCode ^ resultsJson.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is HongguoSearch &&
+          runtimeType == other.runtimeType &&
+          profileJson == other.profileJson &&
+          resultsJson == other.resultsJson;
 }
 
 class HongguoSeries {

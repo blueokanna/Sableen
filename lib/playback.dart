@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/semantics.dart' show CustomSemanticsAction;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
@@ -21,6 +22,7 @@ import 'playback_chrome.dart';
 import 'playback_shortcuts.dart';
 import 'playback_stall.dart';
 import 'playback_window.dart';
+import 'preferences.dart';
 import 'src/rust/api/library.dart';
 import 'src/rust/api/media.dart';
 import 'video_quality.dart';
@@ -54,6 +56,8 @@ class Theater extends StatefulWidget {
     this.preferOffline = false,
     this.openCenc = prepareCencPlayback,
     this.poster,
+    this.allowSmallWindow = true,
+    this.preferences,
   });
   final Library library;
   final Drama drama;
@@ -62,6 +66,8 @@ class Theater extends StatefulWidget {
   final bool preferOffline;
   final Future<String?> Function(Episode, String?) openCenc;
   final ImageProvider? poster;
+  final bool allowSmallWindow;
+  final Preferences? preferences;
   @override
   State<Theater> createState() => _TheaterState();
 }
@@ -84,8 +90,13 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
   bool needsStreamingWorker = false;
   bool background = false, seeking = false;
   bool choosingNext = false;
+  bool advancePending = false;
   bool showControls = true, smallWindow = false, supportsPip = false;
+  bool routeCurrent = true, pausedByUser = false;
   bool landscape = false;
+  bool waitingForLandscape = false, requestedNativeLandscape = false;
+  int orientationRevision = 0;
+  Timer? orientationTimeout;
   bool fill = false;
   bool fullscreen = true;
   bool changingFullscreen = false;
@@ -95,6 +106,9 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
   bool checkedPrefetch = false;
   Timer? hideControls;
   Timer? stallTimer;
+  Timer? retryTimer;
+  int? retryPosition;
+  bool get retryPending => retryTimer?.isActive == true;
   PlaybackStall stall = PlaybackStall();
   int visibilityChange = 0;
   late final VoidCallback removePipListener;
@@ -121,10 +135,12 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
         }
       });
     }
-    supportsSmallWindow().then((value) {
-      supportsPip = value;
-      _update();
-    });
+    if (widget.allowSmallWindow) {
+      supportsSmallWindow().then((value) {
+        supportsPip = value;
+        _update();
+      });
+    }
     final lifecycle = WidgetsBinding.instance.lifecycleState;
     background =
         lifecycle == AppLifecycleState.paused ||
@@ -185,14 +201,12 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
       player.stream.height.listen((_) => _update()),
       player.stream.buffering.listen((_) {
         _resetEvidence();
-        if (!opening && !player.state.buffering && showControls) {
-          _scheduleControls(player.state.playing);
-        }
+        _scheduleControls();
         _update();
       }),
       player.stream.playing.listen((playing) {
         _watchPlayback();
-        _scheduleControls(playing);
+        _scheduleControls();
         _resetEvidence();
         _cadence();
         if (!playing && !opening) _save();
@@ -227,12 +241,11 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
         );
         if ((episode.isFullLength || episode.playsHongguoApp) &&
             (!_matchesDuration(duration) || position + 1500 < duration)) {
-          failed = true;
-          _cadence();
-          _update();
+          _recover();
           return;
         }
         completed = true;
+        advancePending = true;
         _save();
         _cadence();
         if (!background) unawaited(_advance());
@@ -246,10 +259,9 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
             !closed &&
             !opening &&
             mediaOpened &&
-            !awaitingNetworkStart) {
-          failed = true;
-          _cadence();
-          _update();
+            !awaitingNetworkStart &&
+            !completed) {
+          _recover();
         }
       }),
     ]);
@@ -260,10 +272,45 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
     if (mounted && !closed) setState(() {});
   }
 
+  void _recover({StallAction? action, bool retryable = true}) {
+    if (closed || failed || completed) return;
+    failed = true;
+    retryPosition = pendingStart ?? previous;
+    awaitingNetworkStart = false;
+    stallTimer?.cancel();
+    if (retryable &&
+        !background &&
+        !pausedByUser &&
+        (action ?? stall.requestRetry()) == StallAction.reopen) {
+      final revision = openRevision;
+      retryTimer = Timer(stall.retryDelay, () {
+        if (closed || background || pausedByUser || revision != openRevision) {
+          return;
+        }
+        unawaited(
+          _open(
+            index,
+            file: episode,
+            resumeMs: retryPosition,
+            recovering: true,
+          ),
+        );
+      });
+    } else {
+      showControls = true;
+      if (mediaOpened && player.state.playing) unawaited(player.pause());
+    }
+    _cadence();
+    _update();
+  }
+
   void _watchPlayback() {
     bool active() =>
         !closed &&
         !opening &&
+        !failed &&
+        !completed &&
+        !pausedByUser &&
         mediaOpened &&
         (player.state.playing || awaitingNetworkStart);
     if (!active()) {
@@ -282,29 +329,13 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
         stall.suspend();
         return;
       }
-      switch (stall.observe(
+      final action = stall.observe(
         elapsed.elapsed,
         player.state.position,
         player.state.buffer,
-      )) {
-        case StallAction.wait:
-          return;
-        case StallAction.reopen:
-          unawaited(
-            _open(
-              index,
-              file: episode,
-              resumeMs: pendingStart ?? previous,
-              recovering: true,
-            ),
-          );
-        case StallAction.stop:
-          stallTimer?.cancel();
-          awaitingNetworkStart = false;
-          failed = true;
-          unawaited(player.pause());
-          _cadence();
-          _update();
+      );
+      if (action != StallAction.wait) {
+        _recover(action: action);
       }
     }
 
@@ -312,62 +343,119 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
     stallTimer = Timer.periodic(const Duration(seconds: 1), (_) => check());
   }
 
-  void _scheduleControls(bool playing) {
-    if (closed) return;
-    hideControls?.cancel();
-    if (!playing ||
-        _portraitControls ||
-        MediaQuery.accessibleNavigationOf(context)) {
-      showControls = true;
-    } else {
-      hideControls = Timer(const Duration(seconds: 3), () {
-        if (!closed && ModalRoute.of(context)?.isCurrent == false) {
-          _scheduleControls(player.state.playing);
-          return;
-        }
-        if (!closed &&
-            dragging == null &&
-            !failed &&
-            !opening &&
-            !player.state.buffering) {
-          setState(() => showControls = false);
-        }
-      });
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    routeCurrent = ModalRoute.isCurrentOf(context) ?? true;
+    if (waitingForLandscape) {
+      final pane = playbackPane(MediaQuery.of(context));
+      if (pane.width >= pane.height) {
+        waitingForLandscape = false;
+        orientationTimeout?.cancel();
+      }
+    }
+    _scheduleControls();
+    if (routeCurrent && advancePending) {
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => unawaited(_advance()),
+      );
     }
   }
 
-  bool get _portraitControls =>
-      !landscape &&
-      playbackOnPhone(context) &&
-      MediaQuery.orientationOf(context) == Orientation.portrait;
+  bool get _canHideControls =>
+      !closed &&
+      showControls &&
+      routeCurrent &&
+      !background &&
+      !opening &&
+      !completed &&
+      !failed &&
+      !seeking &&
+      dragging == null &&
+      !pausedByUser;
+
+  void _scheduleControls({bool interacted = false}) {
+    if (!_canHideControls || interacted) hideControls?.cancel();
+    if (!_canHideControls || hideControls?.isActive == true) {
+      return;
+    }
+    hideControls = Timer(const Duration(seconds: 3), () {
+      if (!_canHideControls || ModalRoute.of(context)?.isCurrent == false) {
+        return;
+      }
+      setState(() => showControls = false);
+    });
+  }
 
   void _reveal() {
-    final hidden = !showControls;
-    _scheduleControls(player.state.playing);
-    if (hidden) setState(() => showControls = true);
+    if (closed) return;
+    if (!showControls) setState(() => showControls = true);
+    _scheduleControls(interacted: true);
+  }
+
+  void _dismissControls() {
+    if (closed || !showControls) return;
+    hideControls?.cancel();
+    setState(() => showControls = false);
+  }
+
+  void _toggleControls() {
+    if (showControls) {
+      _dismissControls();
+    } else {
+      _reveal();
+    }
   }
 
   void _togglePlaying() {
     if (opening || choosingNext || closed || background) return;
-    _reveal();
-    if (completed || failed) {
-      unawaited(_open(index, file: episode));
+    if (retryPending) {
+      retryTimer?.cancel();
+      pausedByUser = true;
+      unawaited(player.pause());
+      _reveal();
+      _update();
+    } else if (completed || failed) {
+      _reveal();
+      unawaited(_open(index, file: episode, resumeMs: retryPosition));
     } else {
-      if (player.state.playing) awaitingNetworkStart = false;
+      pausedByUser = player.state.playing;
+      if (pausedByUser) awaitingNetworkStart = false;
+      _reveal();
       unawaited(player.playOrPause());
     }
   }
 
-  void _toggleLandscape() {
-    setState(() => landscape = !landscape);
-    if (playbackOnPhone(context)) {
-      unawaited(
-        setPhoneOrientation(
-          landscape ? PhoneOrientation.landscape : PhoneOrientation.automatic,
-        ),
-      );
-    }
+  Future<void> _toggleLandscape() async {
+    final revision = ++orientationRevision;
+    final forceLandscape = !landscape;
+    final requestNative = forceLandscape && playbackOnPhone(context);
+    final pane = playbackPane(MediaQuery.of(context));
+    orientationTimeout?.cancel();
+    setState(() {
+      landscape = forceLandscape;
+      waitingForLandscape = requestNative && pane.height > pane.width;
+    });
     _reveal();
+    if (!requestNative) {
+      if (requestedNativeLandscape) {
+        requestedNativeLandscape = false;
+        await setPlaybackOrientation(landscape: false);
+      }
+      return;
+    }
+    requestedNativeLandscape = true;
+    final accepted = await setPlaybackOrientation(landscape: true);
+    if (closed || revision != orientationRevision || !waitingForLandscape) {
+      return;
+    }
+    if (!accepted) {
+      setState(() => waitingForLandscape = false);
+      return;
+    }
+    orientationTimeout = Timer(const Duration(milliseconds: 450), () {
+      if (!closed) setState(() => waitingForLandscape = false);
+    });
   }
 
   bool get isFullscreen => browserFullscreen ?? fullscreen;
@@ -395,16 +483,24 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
   }
 
   Future<void> _enterSmallWindow() async {
-    if (opening || seeking || closed) return;
+    if (!widget.allowSmallWindow || opening || seeking || closed) return;
     final width = player.state.width ?? 0;
     final height = player.state.height ?? 0;
-    final entered = await enterSmallWindow(
-      width > 0 && height > 0 ? width / height : 1.0,
-    );
+    final allowed = androidVideo ? await smallWindowAllowed() : null;
+    if (!mounted || closed || opening || seeking) return;
+    final entered =
+        allowed != false &&
+        await enterSmallWindow(width > 0 && height > 0 ? width / height : 1.0);
     if (mounted && !entered) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(context.zh('系统未开启小窗', '系統未開啟小窗'))));
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            allowed == false
+                ? context.zh('请在系统设置中允许画中画', '請在系統設定中允許子母畫面')
+                : context.zh('暂时无法进入小窗', '暫時無法進入小窗'),
+          ),
+        ),
+      );
     }
   }
 
@@ -452,9 +548,15 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
     int? resumeMs,
     bool play = true,
     bool recovering = false,
+    bool automatic = false,
   }) async {
     if (closed) return;
     final revision = ++openRevision;
+    retryTimer?.cancel();
+    retryPosition = null;
+    hideControls?.cancel();
+    if (automatic) showControls = false;
+    pausedByUser = !play;
     stallTimer?.cancel();
     if (!recovering) stall = PlaybackStall();
     stall.suspend();
@@ -470,9 +572,11 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
     needsStreamingWorker = false;
     failed = false;
     completed = false;
+    advancePending = false;
     dragging = null;
     if (series != null) {
       drama = series;
+      playedInSession.remove(drama.id);
       playedInSession.add(drama.id);
     }
     index = next;
@@ -481,7 +585,8 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
       danmaku = danmaku.withCues(const []);
     }
     pendingStart = null;
-    timeline.value = 0;
+    previous = resumeMs ?? 0;
+    timeline.value = previous;
     _cadence();
     _update();
     try {
@@ -543,7 +648,7 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
           source.startsWith('https://') || source.startsWith('http://');
       // libmpv can go idle after an HTTP read timeout before emitting any
       // metadata. Keep the bounded startup watchdog alive in that state.
-      awaitingNetworkStart = !kIsWeb && http && play && !background;
+      awaitingNetworkStart = http && play && !background;
       await openPlayerMedia(
         player,
         Media(
@@ -555,6 +660,9 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
         ),
         play: play && !background,
       ).timeout(const Duration(seconds: 30));
+      if (!current()) return;
+      final rate = widget.preferences?.playbackRate;
+      if (rate != null) await player.setRate(rate);
       if (!current()) return;
       mediaOpened = true;
       if (!closed && background) await player.pause();
@@ -576,13 +684,18 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
         releaseOfflinePath(local);
       }
       if (!current()) return;
-      failed = true;
       needsStreamingWorker = error is StreamingWorkerUnavailable;
+      _recover(
+        retryable:
+            !needsStreamingWorker &&
+            error is! FormatException &&
+            error is! UnsupportedError,
+      );
     }
     if (!current()) return;
     opening = false;
     _resumeWhenReady();
-    _scheduleControls(player.state.playing);
+    _scheduleControls();
     lastWrite = 0;
     lastTick = 0;
     elapsed.reset();
@@ -619,41 +732,75 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
       !smallWindow;
 
   Future<void> _advance() async {
-    if (opening ||
+    if (closed ||
+        !advancePending ||
+        !completed ||
+        failed ||
+        opening ||
         choosingNext ||
         choosingEpisode ||
         seeking ||
-        closed ||
+        dragging != null ||
         background ||
-        (!episode.isFullLength && !episode.playsHongguoApp)) {
+        ModalRoute.of(context)?.isCurrent == false) {
+      return;
+    }
+    advancePending = false;
+    if (!episode.isFullLength &&
+        (!episode.playsHongguoApp || localSource != null)) {
+      _reveal();
       return;
     }
     final next = _adjacentEpisode(1);
     if (next != null) {
-      await _open(next.index, series: next.season);
+      await _open(next.index, series: next.season, automatic: true);
       return;
     }
-    if (!completed ||
-        !drama.endsSeasonAt(index) ||
-        widget.library.neighboringSeason(drama, 1) != null) {
+    if (!drama.endsSeasonAt(index)) {
+      _reveal();
       return;
     }
     choosingNext = true;
+    _update();
+    final revision = openRevision;
+    bool active() =>
+        !closed &&
+        completed &&
+        revision == openRevision &&
+        !background &&
+        routeCurrent;
     try {
-      final series = await widget.library.nextDrama({
-        ...playedInSession,
-        for (final season in widget.library.seasonsFor(drama)) season.id,
-      });
-      if (closed || background || !completed || series == null) return;
-      final first = series.startingIndex();
-      if (first != null) await _open(first, series: series);
+      Drama? series;
+      try {
+        series = await widget.library.followingSeason(drama);
+      } catch (_) {
+        // A temporarily unreachable season index can still use local recommendations.
+      }
+      if (active()) {
+        series ??= await widget.library.nextDrama(
+          drama,
+          playedInSession,
+          active: active,
+        );
+      }
+      if (!active()) {
+        if (!closed && completed && revision == openRevision) {
+          advancePending = true;
+        }
+        return;
+      }
+      final first = series?.startingIndex();
+      if (first != null) {
+        await _open(first, series: series, automatic: true);
+        return;
+      }
     } catch (error) {
       if (kDebugMode) debugPrint('Playlist selection failed: $error');
-      if (!closed) _reveal();
     } finally {
       choosingNext = false;
       _update();
     }
+    _reveal();
   }
 
   bool _stepEpisode(int offset) {
@@ -663,7 +810,11 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
       unawaited(_open(target.index, series: target.season));
       return true;
     }
-    if (offset > 0 && completed) unawaited(_advance());
+    if (offset > 0 && completed && !failed) {
+      advancePending = true;
+      unawaited(_advance());
+      return false;
+    }
     _reveal();
     return false;
   }
@@ -704,29 +855,33 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
     try {
       await player.seek(Duration(milliseconds: target));
       if (!closed && index == currentIndex) {
-        if (target < player.state.duration.inMilliseconds) completed = false;
+        if (target < player.state.duration.inMilliseconds) {
+          completed = false;
+          advancePending = false;
+        }
         previous = target;
         _save(userSeek: true);
       }
     } catch (_) {
       if (!closed && index == currentIndex) {
         timeline.value = previous;
-        failed = true;
+        _recover();
       }
     } finally {
       if (!closed) {
         seeking = false;
         _resetEvidence();
+        _scheduleControls();
         _cadence();
         _update();
-        if (completed && !background) unawaited(_advance());
+        if (advancePending) unawaited(_advance());
       }
     }
   }
 
   bool _resumeWhenReady() {
     final resume = pendingStart;
-    if (resume == null || closed || opening || seeking) return false;
+    if (resume == null || closed || opening || seeking || failed) return false;
     final duration = player.state.duration.inMilliseconds;
     if (!_matchesDuration(duration)) return true;
     if (_androidEmulator &&
@@ -749,18 +904,22 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
     if (ms > 0) awaitingNetworkStart = false;
     final duration = player.state.duration.inMilliseconds;
     if (episode.isFullLength && duration > 0 && !_matchesDuration(duration)) {
-      failed = true;
-      if (player.state.playing) unawaited(player.pause());
-      _cadence();
-      _update();
+      _recover(retryable: false);
       return;
     }
     if (failed) {
-      if (!player.state.playing || player.state.buffering || ms <= previous) {
+      if (!retryPending ||
+          !player.state.playing ||
+          player.state.buffering ||
+          ms <= previous) {
         return;
       }
       failed = false;
+      retryTimer?.cancel();
+      retryPosition = null;
+      _watchPlayback();
       _resetEvidence();
+      _scheduleControls();
       _update();
     }
     if (_resumeWhenReady()) return;
@@ -864,7 +1023,16 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
       final wasBackground = background;
       background = false;
       _cadence();
-      if (wasBackground) _update();
+      if (wasBackground) {
+        if (advancePending) {
+          unawaited(_advance());
+        } else if (!opening && !player.state.playing) {
+          pausedByUser = true;
+          _reveal();
+        }
+        _scheduleControls();
+        _update();
+      }
       return;
     }
     unawaited(_checkVisibility(state, revision));
@@ -883,10 +1051,12 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
         state != AppLifecycleState.detached && await videoInSmallWindow();
     if (closed || visibilityChange != revision) return;
     background = !visible;
+    _scheduleControls();
     _resetEvidence();
     _cadence();
     _update();
     if (background) {
+      retryTimer?.cancel();
       prefetch = null;
       awaitingNetworkStart = false;
       await player.pause();
@@ -897,9 +1067,14 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
   @override
   void dispose() {
     closed = true;
+    retryTimer?.cancel();
     removePipListener();
     removeFullscreenListener();
     hideControls?.cancel();
+    orientationTimeout?.cancel();
+    if (requestedNativeLandscape) {
+      unawaited(setPlaybackOrientation(landscape: false));
+    }
     stallTimer?.cancel();
     if (androidVideo) displayChannel.setMethodCallHandler(null);
     _cadence();
@@ -933,15 +1108,30 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
+    final mediaQuery = MediaQuery.of(context);
+    final pane = smallWindow
+        ? Offset.zero & mediaQuery.size
+        : playbackPane(mediaQuery);
+    final rotate =
+        landscape &&
+        !waitingForLandscape &&
+        !smallWindow &&
+        pane.height > pane.width;
+    final portrait = !rotate && pane.height >= pane.width && pane.width < 600;
+    final playing = retryPending || player.state.playing && !failed;
     final controls = Row(
       children: [
-        IconButton(
-          tooltip: player.state.playing ? context.zh('暂停', '暫停') : '播放',
-          onPressed: opening ? null : _togglePlaying,
-          icon: Icon(
-            player.state.playing
-                ? Icons.pause_rounded
-                : Icons.play_arrow_rounded,
+        IconButton.filled(
+          tooltip: playing ? context.zh('暂停', '暫停') : '播放',
+          onPressed: opening || choosingNext ? null : _togglePlaying,
+          icon: AnimatedSwitcher(
+            duration: TheaterMotion.duration(context, Durations.short3),
+            switchInCurve: Easing.emphasizedDecelerate,
+            switchOutCurve: Easing.emphasizedAccelerate,
+            child: Icon(
+              playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
+              key: ValueKey(playing),
+            ),
           ),
         ),
         Expanded(
@@ -953,10 +1143,14 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
                 0.0,
                 math.max(1, duration).toDouble(),
               );
-              final slider = Slider(
+              final seekBar = Slider(
                 value: value,
                 max: math.max(1, duration).toDouble(),
                 semanticFormatterCallback: (v) => playbackClock(v.round()),
+                onChangeStart: (v) {
+                  dragging = v;
+                  hideControls?.cancel();
+                },
                 onChanged: opening || seeking || failed || duration <= 0
                     ? null
                     : (v) {
@@ -968,20 +1162,6 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
                   _reveal();
                   unawaited(_seek(v.round()));
                 },
-              );
-              final colors = Theme.of(context).colorScheme;
-              final seekBar = SliderTheme(
-                data: SliderTheme.of(context).copyWith(
-                  trackHeight: 4,
-                  trackShape: const RoundedRectSliderTrackShape(),
-                  thumbShape: const RoundSliderThumbShape(
-                    enabledThumbRadius: 6,
-                  ),
-                  activeTrackColor: colors.onSurface,
-                  thumbColor: colors.onSurface,
-                  inactiveTrackColor: colors.onSurface.withValues(alpha: .26),
-                ),
-                child: slider,
               );
               final clock = Text(
                 '${playbackClock(value.round())} / ${playbackClock(duration)}',
@@ -1015,16 +1195,10 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
         ),
       ],
     );
-    final rotate =
-        landscape &&
-        !smallWindow &&
-        MediaQuery.orientationOf(context) == Orientation.portrait;
-    final mediaQuery = MediaQuery.of(context);
     final seasons = widget.library.seasonsFor(drama);
     final width = player.state.width ?? 0;
     final height = player.state.height ?? 0;
     final handset = playbackOnPhone(context);
-    final portrait = _portraitControls;
     final letterboxed = portrait && !fill && width > height && height > 0;
     final aspect = width > 0 && height > 0 ? width / height : 9 / 16;
     final alignment = letterboxed
@@ -1037,12 +1211,16 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
     final episodeLabel = count == null
         ? episode.title
         : '${episode.title} · 共 $count 集';
-    final theater = RotatedBox(
-      quarterTurns: rotate ? 1 : 0,
+    final theater = PlaybackViewport(
+      pane: pane,
+      rotated: rotate,
       child: Scaffold(
         backgroundColor: Colors.black,
+        resizeToAvoidBottomInset: false,
         body: MouseRegion(
-          onHover: (_) => _reveal(),
+          onHover: (event) {
+            if (!smallWindow && event.delta != Offset.zero) _reveal();
+          },
           child: EpisodeSwipe(
             enabled: _canChangeEpisode,
             canStep: (offset) => _adjacentEpisode(offset) != null,
@@ -1093,7 +1271,7 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
                   GestureDetector(
                     behavior: HitTestBehavior.opaque,
                     excludeFromSemantics: true,
-                    onTap: _reveal,
+                    onTap: _toggleControls,
                   ),
                   Center(
                     child: FractionallySizedBox(
@@ -1106,29 +1284,41 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
                         onDoubleTap: _toggleFullscreen,
                         child: Semantics(
                           button: true,
-                          label: player.state.playing
-                              ? context.zh('暂停', '暫停')
-                              : '播放',
+                          customSemanticsActions: {
+                            CustomSemanticsAction(
+                              label: showControls
+                                  ? context.zh('隐藏播放控件', '隱藏播放控制項')
+                                  : context.zh('显示播放控件', '顯示播放控制項'),
+                            ): _toggleControls,
+                          },
+                          label: playing ? context.zh('暂停', '暫停') : '播放',
                         ),
                       ),
                     ),
                   ),
-                  if (!failed &&
-                      (opening ||
-                          player.state.buffering &&
-                              (player.state.playing ||
-                                  awaitingNetworkStart ||
-                                  seeking)))
+                  if (retryPending ||
+                      choosingNext ||
+                      !failed &&
+                          (opening ||
+                              player.state.buffering &&
+                                  (playing || awaitingNetworkStart || seeking)))
                     IgnorePointer(
                       child: Center(
-                        child: CircularProgressIndicator(
-                          semanticsLabel: opening
+                        child: Semantics(
+                          label: retryPending
+                              ? context.zh('正在重新加载', '正在重新載入')
+                              : choosingNext
+                              ? context.zh('正在准备续播', '正在準備續播')
+                              : opening
                               ? context.zh('正在打开视频', '正在開啟影片')
                               : context.zh('正在缓冲', '正在緩衝'),
+                          child: TheaterMotion.reduced(context)
+                              ? const Icon(Icons.hourglass_top_rounded)
+                              : const CircularProgressIndicator(),
                         ),
                       ),
                     ),
-                  if (failed)
+                  if (failed && !retryPending)
                     Center(
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
@@ -1145,7 +1335,11 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
                           FilledButton.tonalIcon(
                             onPressed: opening
                                 ? null
-                                : () => _open(index, file: episode),
+                                : () => _open(
+                                    index,
+                                    file: episode,
+                                    resumeMs: retryPosition,
+                                  ),
                             icon: const Icon(Icons.refresh_rounded),
                             label: Text(context.zh('播放失败，重试', '播放失敗，重試')),
                           ),
@@ -1153,16 +1347,18 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
                       ),
                     ),
                   PlaybackChrome(
-                    visible: portrait || showControls || failed,
+                    visible: showControls,
                     portrait: portrait,
                     videoAspectRatio: letterboxed ? aspect : null,
-                    onWatchLandscape: letterboxed ? _toggleLandscape : null,
+                    onWatchLandscape: letterboxed && !landscape
+                        ? _toggleLandscape
+                        : null,
                     title: drama.title,
                     episode: episodeLabel,
                     transport: controls,
-                    onPickEpisode: opening || seeking
-                        ? null
-                        : () => _selectEpisode(rotate),
+                    onPickEpisode: _canChangeEpisode
+                        ? () => _selectEpisode(rotate)
+                        : null,
                     back: playerActionButton(
                       context,
                       tooltip: MaterialLocalizations.of(context)
@@ -1217,6 +1413,8 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
                               _selectQuality(rotate);
                             case 'fullscreen':
                               _toggleFullscreen();
+                            case 'hideControls':
+                              _dismissControls();
                           }
                         },
                         items: (context) => [
@@ -1250,7 +1448,7 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
                           if (seasons.length > 1)
                             PlaybackMenuAction(
                               value: 'seasons',
-                              enabled: !opening && !seeking,
+                              enabled: _canChangeEpisode,
                               icon: Icons.collections_bookmark_outlined,
                               label: '系列全季',
                             ),
@@ -1266,13 +1464,13 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
                             icon: Icons.subtitles_outlined,
                             label: context.zh('弹幕设置', '彈幕設定'),
                           ),
-                          if (handset)
+                          if (handset || letterboxed || landscape)
                             PlaybackMenuAction(
                               value: 'landscape',
                               icon: Icons.screen_rotation_outlined,
                               label: landscape
                                   ? context.zh('跟随设备方向', '跟隨裝置方向')
-                                  : context.zh('横屏播放', '橫向播放'),
+                                  : context.zh('固定横屏', '固定橫向'),
                             ),
                           if (supportsPip)
                             const PlaybackMenuAction(
@@ -1280,6 +1478,11 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
                               icon: Icons.picture_in_picture_alt_rounded,
                               label: '小窗播放',
                             ),
+                          PlaybackMenuAction(
+                            value: 'hideControls',
+                            icon: Icons.visibility_off_outlined,
+                            label: context.zh('隐藏播放控件', '隱藏播放控制項'),
+                          ),
                         ],
                       ),
                     ],
@@ -1332,15 +1535,9 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
       onEpisode: _stepEpisode,
       onSeek: _seekBy,
       onFullscreen: _toggleFullscreen,
-      onPicker: () {
-        if (!choosingEpisode && !opening && !seeking) {
-          _selectEpisode(rotate);
-        }
-      },
-      child: MediaQuery(
-        data: rotate ? clockwisePlaybackViewport(mediaQuery) : mediaQuery,
-        child: theater,
-      ),
+      onControls: _toggleControls,
+      onPicker: () => _selectEpisode(rotate),
+      child: ColoredBox(color: Colors.black, child: theater),
     );
   }
 
@@ -1373,7 +1570,8 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
     bool rotated, {
     bool selectSeasonFirst = false,
   }) async {
-    if (choosingEpisode) return;
+    if (!_canChangeEpisode) return;
+    _reveal();
     choosingEpisode = true;
     final series = drama;
     final picked =
@@ -1435,7 +1633,7 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
         shrinkWrap: true,
         children: [
           ListTile(title: Text(ctx.zh('播放倍速', '播放倍速'))),
-          for (final speed in [0.5, 0.75, 1.0, 1.25, 1.5, 2.0])
+          for (final speed in Preferences.playbackRates)
             ListTile(
               title: Text('${_rateLabel(speed)}×'),
               selected: speed == player.state.rate,
@@ -1450,6 +1648,10 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
     if (closed || rate == null || rate == player.state.rate) return;
     try {
       await player.setRate(rate);
+      final prefs = widget.preferences;
+      if (mounted && prefs != null) {
+        await context.choosePreference(prefs, 'playbackRate', rate.toString());
+      }
     } catch (_) {
       if (mounted) {
         ScaffoldMessenger.of(

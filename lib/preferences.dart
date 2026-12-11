@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'design.dart';
+import 'device_access_settings.dart';
 
 class Preferences extends ChangeNotifier {
   Preferences(this.disk);
@@ -12,9 +13,16 @@ class Preferences extends ChangeNotifier {
   Glass glass = Glass.blur;
   Palette palette = Palette.dynamic;
   int columns = 2;
+  static const playbackRates = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
+  double playbackRate = 1;
+  Future<void> _rateWrites = Future.value();
+  bool allowSmallWindow = true;
   Future<void> restore() async {
     language = await disk.getString('language') ?? 'system';
     columns = await disk.getString('columns') == '1' ? 1 : 2;
+    final rate = double.tryParse(await disk.getString('playbackRate') ?? '');
+    playbackRate = playbackRates.contains(rate) ? rate! : 1;
+    allowSmallWindow = await disk.getString('allowSmallWindow') != 'false';
     final g = await disk.getString('glass'),
         p = await disk.getString('palette');
     glass = Glass.values.where((v) => v.name == g).firstOrNull ?? Glass.blur;
@@ -23,10 +31,21 @@ class Preferences extends ChangeNotifier {
   }
 
   Future<void> save(String key, String value) async {
+    if (key == 'playbackRate') {
+      final rate = double.tryParse(value);
+      if (!playbackRates.contains(rate)) throw ArgumentError.value(value, key);
+      playbackRate = rate!;
+      notifyListeners();
+      final write = _rateWrites.then((_) => disk.setString(key, value));
+      _rateWrites = write.catchError((Object _) {});
+      return write;
+    }
     await disk.setString(key, value);
     switch (key) {
       case 'columns':
         columns = value == '1' ? 1 : 2;
+      case 'allowSmallWindow':
+        allowSmallWindow = value != 'false';
       case 'language':
         language = value;
       case 'glass':
@@ -181,6 +200,18 @@ class Settings extends StatelessWidget {
                     },
                   ),
                 ]),
+                if (hasDeviceAccessSettings)
+                  section(context.zh('权限与功能', '權限與功能'), [
+                    DeviceAccessSettings(
+                      allowSmallWindow: preferences.allowSmallWindow,
+                      onSmallWindowChanged: (enabled) =>
+                          context.choosePreference(
+                            preferences,
+                            'allowSmallWindow',
+                            enabled.toString(),
+                          ),
+                    ),
+                  ]),
               ],
             ),
           ),

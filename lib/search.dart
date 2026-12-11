@@ -96,14 +96,14 @@ int? orderedMatch(String needle, String haystack) {
 }
 
 double diceSimilarity(String left, String right) {
-  final a = _bigrams(left);
-  final b = _bigrams(right);
+  final a = titleBigrams(left);
+  final b = titleBigrams(right);
   if (a.isEmpty || b.isEmpty) return 0;
   final shared = a.intersection(b).length;
   return 2 * shared / (a.length + b.length);
 }
 
-Set<String> _bigrams(String value) {
+Set<String> titleBigrams(String value) {
   final runes = value.runes.toList(growable: false);
   if (runes.length < 2) return {value};
   return {

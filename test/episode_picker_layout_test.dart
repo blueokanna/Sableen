@@ -59,8 +59,27 @@ void main() {
       );
       await tester.pump();
       expect(tester.takeException(), isNull);
+      expect(
+        tester.getTopLeft(find.text(drama.title)).dy,
+        greaterThanOrEqualTo(20),
+      );
       expect(find.text('第1集'), findsWidgets);
       expect(find.text('按需播放'), findsWidgets);
+      final range = find.text('1–15');
+      final rangeArrow = find.byIcon(Icons.expand_more_rounded);
+      expect(
+        tester.getRect(rangeArrow).left,
+        greaterThan(tester.getRect(range).right),
+      );
+      final firstEpisode = find.widgetWithText(ListTile, '第1集').first;
+      final episodeArrow = find.descendant(
+        of: firstEpisode,
+        matching: find.byIcon(Icons.play_arrow_rounded),
+      );
+      expect(
+        tester.getCenter(episodeArrow).dx,
+        greaterThan(tester.getCenter(firstEpisode).dx),
+      );
       await tester.tap(find.text('FlickReels 90 集'));
       await tester.pumpAndSettle();
       expect(

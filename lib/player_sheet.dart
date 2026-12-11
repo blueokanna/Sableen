@@ -9,10 +9,22 @@ Future<T?> showPlayerSheet<T>({
   required bool rotated,
   bool sidePanel = false,
 }) {
-  final wide = sidePanel && !rotated && MediaQuery.sizeOf(context).width >= 900;
+  final media = MediaQuery.of(Navigator.of(context).context);
+  final pane = playbackPane(media);
+  final safeSize = media
+      .removeDisplayFeatures(pane)
+      .padding
+      .deflateSize(pane.size);
+  final wide =
+      sidePanel &&
+      !rotated &&
+      safeSize.width >= 840 &&
+      safeSize.width > safeSize.height &&
+      safeSize.height >= 480;
   if (!rotated && !wide) {
     return showModalBottomSheet<T>(
       context: context,
+      anchorPoint: pane.center,
       sheetAnimationStyle: TheaterMotion.panel(context),
       useSafeArea: true,
       scrollControlDisabledMaxHeightRatio: sidePanel ? .86 : 9 / 16,
@@ -23,13 +35,16 @@ Future<T?> showPlayerSheet<T>({
   if (wide) {
     return showPlayerDialog<T>(
       context: context,
-      builder: (context) => Dialog(
-        alignment: AlignmentDirectional.centerEnd,
-        insetPadding: const EdgeInsets.all(16),
-        child: SizedBox(
-          width: 440,
-          height: MediaQuery.sizeOf(context).height * .85,
-          child: builder(context),
+      builder: (context) => LayoutBuilder(
+        builder: (context, constraints) => Dialog(
+          alignment: AlignmentDirectional.centerEnd,
+          insetPadding: const EdgeInsets.all(16),
+          clipBehavior: Clip.antiAlias,
+          child: SizedBox(
+            width: 440,
+            height: constraints.maxHeight * .85,
+            child: Builder(builder: builder),
+          ),
         ),
       ),
     );
@@ -52,20 +67,25 @@ Future<T?> showPlayerDialog<T>({
   required WidgetBuilder builder,
   bool rotated = false,
 }) {
+  final media = MediaQuery.of(Navigator.of(context).context);
   return showDialog<T>(
     context: context,
+    useRootNavigator: false,
+    anchorPoint: playbackPane(media).center,
     animationStyle: TheaterMotion.panel(context),
-    builder: (context) {
-      final mediaQuery = MediaQuery.of(context);
-      final rotate = rotated && mediaQuery.orientation == Orientation.portrait;
-      if (!rotate) return builder(context);
-      return RotatedBox(
-        quarterTurns: 1,
-        child: MediaQuery(
-          data: clockwisePlaybackViewport(mediaQuery),
-          child: Builder(builder: builder),
-        ),
-      );
-    },
+    builder: (context) => LayoutBuilder(
+      builder: (context, constraints) {
+        final local = MediaQuery.of(context)
+            .copyWith(size: constraints.biggest);
+        final rotate = rotated && local.orientation == Orientation.portrait;
+        return RotatedBox(
+          quarterTurns: rotate ? 1 : 0,
+          child: MediaQuery(
+            data: rotate ? clockwisePlaybackViewport(local) : local,
+            child: Builder(builder: builder),
+          ),
+        );
+      },
+    ),
   );
 }

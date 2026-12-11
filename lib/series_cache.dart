@@ -11,16 +11,21 @@ import 'src/rust/api/library.dart';
 /// never crash the library.
 const seriesCacheKey = 'series.v1.hydrated';
 const _version = 1;
-const _maxSeries = 12;
+const maxCachedSeries = 12;
 const _maxEpisodes = 4000;
 const _maxListedIds = 20000;
 const _maxEncodings = 16;
 const _maxEncodedLength = 8 << 20;
 
 class CachedSeries {
-  const CachedSeries({required this.drama, required this.savedAt});
+  const CachedSeries({
+    required this.drama,
+    required this.savedAt,
+    this.comic = false,
+  });
 
   final Drama drama;
+  final bool comic;
 
   /// Seconds since the Unix epoch, used to keep the most recently opened
   /// series when the cache is pruned.
@@ -33,8 +38,12 @@ String encodeSeriesCache(Iterable<CachedSeries> series) {
   return jsonEncode({
     'version': _version,
     'series': [
-      for (final entry in entries.take(_maxSeries))
-        {'savedAt': entry.savedAt, 'drama': _encodeDrama(entry.drama)},
+      for (final entry in entries.take(maxCachedSeries))
+        {
+          'savedAt': entry.savedAt,
+          'comic': entry.comic,
+          'drama': _encodeDrama(entry.drama),
+        },
     ],
   });
 }
@@ -51,7 +60,7 @@ List<CachedSeries> decodeSeriesCache(String source) {
     throw const FormatException('Unsupported series cache version');
   }
   final records = root['series'];
-  if (records is! List || records.length > _maxSeries) {
+  if (records is! List || records.length > maxCachedSeries) {
     throw const FormatException('Invalid series cache entries');
   }
   final result = <CachedSeries>[];
@@ -70,6 +79,7 @@ List<CachedSeries> decodeSeriesCache(String source) {
       result.add(
         CachedSeries(
           drama: drama,
+          comic: record['comic'] == true,
           savedAt: legacy
               ? 0
               : _integer(record['savedAt'], min: 0, max: 1 << 62),

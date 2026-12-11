@@ -11,6 +11,7 @@ class PlaybackShortcuts extends StatelessWidget {
     this.enabled = true,
     this.onFullscreen,
     this.onPicker,
+    this.onControls,
   });
 
   final VoidCallback onToggle;
@@ -20,6 +21,7 @@ class PlaybackShortcuts extends StatelessWidget {
   final bool enabled;
   final VoidCallback? onFullscreen;
   final VoidCallback? onPicker;
+  final VoidCallback? onControls;
 
   @override
   Widget build(BuildContext context) => Focus(
@@ -52,6 +54,9 @@ class PlaybackShortcuts extends StatelessWidget {
         case LogicalKeyboardKey.keyJ:
           if (onPicker == null) return KeyEventResult.ignored;
           if (event is KeyDownEvent) onPicker!();
+        case LogicalKeyboardKey.keyC:
+          if (onControls == null) return KeyEventResult.ignored;
+          if (event is KeyDownEvent) onControls!();
         case LogicalKeyboardKey.arrowLeft:
           onSeek(-10000);
         case LogicalKeyboardKey.arrowRight:

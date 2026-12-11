@@ -411,7 +411,7 @@ fn number_value(value: &nextjson::Value) -> Option<u64> {
         .or_else(|| value.as_str().and_then(|text| text.trim().parse().ok()))
 }
 
-fn reset(profile: &mut Profile) -> Result<(), String> {
+pub(super) fn reset(profile: &mut Profile) -> Result<(), String> {
     let device = profile.device.clone();
     *profile = Profile::new()?;
     profile.device = device;
@@ -427,7 +427,7 @@ fn last_or(last: &str, fallback: &str) -> String {
     }
 }
 
-fn register(profile: &mut Profile, route: &str) -> Result<(), String> {
+pub(super) fn register(profile: &mut Profile, route: &str) -> Result<(), String> {
     let now = tt::now_millis();
     let body = tt::body(profile, now)?;
     let url = format!(
@@ -622,7 +622,7 @@ fn playback_body(episode_id: &str) -> Result<Vec<u8>, String> {
         .map_err(|_| "playback body compression failed".to_owned())
 }
 
-fn decode(response: Response<Body>, limit: usize) -> Result<Vec<u8>, String> {
+pub(super) fn decode(response: Response<Body>, limit: usize) -> Result<Vec<u8>, String> {
     let gzip = match response.headers.get("content-encoding") {
         None => false,
         Some(header) => match header.to_str() {

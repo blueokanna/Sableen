@@ -28,6 +28,35 @@ pub struct HongguoSeries {
     pub episodes: Vec<HongguoEpisode>,
 }
 
+/// App keyword search, merged from up to three cursor pages. `results_json`
+/// uses the same shape as the public website result, so Flutter ranking and
+/// catalog adoption stay shared.
+pub struct HongguoSearch {
+    pub profile_json: String,
+    pub results_json: String,
+}
+
+pub fn search_hongguo(
+    profile_json: String,
+    query: String,
+    proxy_route: String,
+) -> Result<HongguoSearch, String> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let info = crate::hongguo::search::search(&profile_json, &query, &proxy_route)?;
+        let (profile_json, results_json) = crate::hongguo::search::encode(info)?;
+        Ok(HongguoSearch {
+            profile_json,
+            results_json,
+        })
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (profile_json, query, proxy_route);
+        Err("Hongguo app search requires the native client".into())
+    }
+}
+
 /// Registers an anonymous device when needed, asks the player API for the
 /// episode, and derives the content key. No media is fetched yet.
 pub fn resolve_hongguo_playback(

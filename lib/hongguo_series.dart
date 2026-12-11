@@ -30,8 +30,8 @@ Future<Drama> hydrateHongguoSeries(Drama drama) async {
   final episodes = <Episode>[];
   final published = <String>[];
   for (final episode in series.episodes) {
-    if (!episode.playable) continue;
     published.add(episode.id);
+    if (!episode.playable) continue;
     final current = existing[episode.id];
     episodes.add(
       current != null && (current.isFullLength || current.isPreview)
@@ -39,12 +39,14 @@ Future<Drama> hydrateHongguoSeries(Drama drama) async {
           : Episode(id: episode.id, title: episode.title, url: ''),
     );
   }
-  if (published.isEmpty) {
+  if (episodes.isEmpty) {
     throw const FormatException('No playable episodes in this series');
   }
   return Drama(
     id: drama.id,
-    title: series.title.isEmpty ? drama.title : series.title,
+    title: series.title.isEmpty || series.title == drama.id
+        ? drama.title
+        : series.title,
     tags: drama.tags,
     cover: drama.cover,
     seriesGroup: drama.seriesGroup,

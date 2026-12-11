@@ -10,6 +10,14 @@ class PlaybackStall {
 
   void suspend() => _lastProgress = null;
 
+  Duration get retryDelay => Duration(seconds: _retries);
+
+  StallAction requestRetry() {
+    if (_retries >= 2) return StallAction.stop;
+    _retries++;
+    return StallAction.reopen;
+  }
+
   StallAction observe(Duration now, Duration position, Duration buffered) {
     if (_lastProgress == null || position > _position || buffered > _buffered) {
       _position = position;
@@ -19,8 +27,6 @@ class PlaybackStall {
     }
     if (now - _lastProgress! < timeout) return StallAction.wait;
     suspend();
-    if (_retries >= 2) return StallAction.stop;
-    _retries++;
-    return StallAction.reopen;
+    return requestRetry();
   }
 }

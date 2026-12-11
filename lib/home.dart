@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:math' show Random;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/rendering.dart' as rendering show ScrollCacheExtent;
@@ -9,7 +8,6 @@ import 'design.dart';
 import 'drama_shelf.dart';
 import 'episode_media.dart';
 import 'episode_picker.dart';
-import 'hongguo_series.dart';
 import 'library.dart';
 import 'offline.dart';
 import 'playback.dart';
@@ -20,7 +18,14 @@ import 'src/rust/api/library.dart';
 import 'src/rust/api/theater.dart';
 import 'theater_navigation.dart';
 
-enum _Filter { all, recommended, live, comic }
+enum _Filter {
+  recommended(null),
+  live(Publisher.hongguo),
+  comic(Publisher.comic);
+
+  const _Filter(this.publisher);
+  final Publisher? publisher;
+}
 
 class Home extends StatefulWidget {
   const Home({super.key, required this.library, required this.preferences});
@@ -34,8 +39,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   int tab = 0;
   _Filter filter = _Filter.recommended;
   bool onlyFavorites = false;
-  final _random = Random();
-  List<String> _allOrder = const [];
   final search = TextEditingController();
   String query = '';
   List<Drama>? searchResults;
@@ -83,22 +86,9 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     super.dispose();
   }
 
-  void _shuffleAll() {
-    final ids = library.catalog.map((title) => title.id).toList()
-      ..shuffle(_random);
-    if (ids.length > 1 && ids.first == _allOrder.firstOrNull) {
-      final other = 1 + _random.nextInt(ids.length - 1);
-      final first = ids.first;
-      ids[0] = ids[other];
-      ids[other] = first;
-    }
-    _allOrder = ids;
-  }
-
   void _setFilter(_Filter value) => setState(() {
     filter = value;
-    if (value == _Filter.all) _shuffleAll();
-    if (value == _Filter.recommended) ranked = library.ranked();
+    ranked = library.ranked(publisher: value.publisher);
   });
 
   Future<void> _changeSearches(
@@ -140,9 +130,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
 
   Future<void> _runSearch(String keyword, int generation) async {
     try {
-      final results = await library
-          .searchOnline(keyword)
-          .timeout(const Duration(seconds: 12));
+      final results = await library.searchOnline(keyword);
       if (!mounted ||
           generation != _searchGeneration ||
           query != keyword.toLowerCase()) {
@@ -247,8 +235,18 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     if (selected != null && mounted) _submitSearch(selected);
   }
 
-  Future<void> _refreshCharts() async {
-    if (refreshing) return;
+  Future<void> _refreshCharts({bool manual = false}) async {
+    if (refreshing) {
+      if (manual) {
+        setState(
+          () => ranked = library.ranked(
+            publisher: filter.publisher,
+            refresh: true,
+          ),
+        );
+      }
+      return;
+    }
     setState(() => refreshing = true);
     lastRefresh = DateTime.now();
     final success = await library.refreshCharts();
@@ -256,13 +254,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     setState(() {
       refreshing = false;
       refreshFailed = !success;
-      if (success) {
-        if (filter == _Filter.recommended) ranked = library.ranked();
-        if (filter == _Filter.all) {
-          final available = {for (final title in library.catalog) title.id};
-          final retained = _allOrder.where(available.remove).toList();
-          _allOrder = [...retained, ...(available.toList()..shuffle(_random))];
-        }
+      if (success || manual) {
+        ranked = library.ranked(publisher: filter.publisher, refresh: manual);
       }
     });
   }
@@ -284,9 +277,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         setState(() => loadingSeries = drama.id);
         final keep = selected?.id;
         try {
-          drama = await hydrateHongguoSeries(drama);
+          drama = await library.loadSeries(drama);
           if (!mounted) return;
-          library.adopt(drama);
           selected = keep == null
               ? null
               : drama.episodes
@@ -317,6 +309,12 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           if (mounted) setState(() => loadingSeries = null);
         }
       }
+      if (selected == null && !preferOffline) {
+        final continuation = await library.resumeSeason(drama);
+        if (!mounted) return;
+        if (continuation.id != drama.id) poster = null;
+        drama = continuation;
+      }
       var episode = drama.startingIndex(
         selectedId: selected?.id,
         last: library.latestPlayable(drama),
@@ -346,9 +344,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         final fullscreen = setTheaterFullscreen(true);
         if (!kIsWeb) {
           await fullscreen;
-          if (mounted && playbackOnPhone(context)) {
-            await setPhoneOrientation(PhoneOrientation.automatic);
-          }
         } else {
           fullscreen.ignore();
         }
@@ -374,15 +369,14 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                   initialFile: selected,
                   preferOffline: preferOffline,
                   poster: poster,
+                  allowSmallWindow: widget.preferences.allowSmallWindow,
+                  preferences: widget.preferences,
                 ),
               );
             },
           ),
         );
       } finally {
-        if (mounted && playbackOnPhone(context)) {
-          await setPhoneOrientation(PhoneOrientation.portrait);
-        }
         final exit = setTheaterFullscreen(false);
         if (kIsWeb) {
           exit.ignore();
@@ -393,7 +387,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     } finally {
       enteringTheater = false;
     }
-    if (mounted && filter == _Filter.recommended) _setFilter(filter);
+    if (mounted) _setFilter(filter);
   }
 
   Future<void> _clear() async {
@@ -416,7 +410,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     );
     if (ok == true) {
       await library.clearHistory();
-      if (mounted) setState(() => ranked = library.ranked());
+      if (mounted) _setFilter(filter);
     }
   }
 
@@ -484,13 +478,13 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                 : context.zh('没有匹配的剧目', '沒有符合的劇目'),
           );
     final labels = [
-      '全部',
       context.zh('猜你喜欢', '猜你喜歡'),
       context.zh('红果短剧', '紅果短劇'),
       context.zh('红果漫剧', '紅果漫劇'),
     ];
-    return CustomScrollView(
+    final scroll = CustomScrollView(
       key: PageStorageKey(history ? 'history' : 'catalog'),
+      physics: history ? null : const AlwaysScrollableScrollPhysics(),
       scrollCacheExtent: const rendering.ScrollCacheExtent.pixels(150),
       slivers: [
         SliverPadding(
@@ -531,26 +525,15 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                 if (wide && !history) SizedBox(width: 300, child: searchField),
                 if (!history)
                   IconButton(
-                    tooltip: filter == _Filter.all && !onlyFavorites
-                        ? context.zh('换一批', '換一批')
-                        : refreshing
+                    tooltip: refreshing
                         ? context.zh('正在刷新榜单', '正在重新整理榜單')
                         : refreshFailed
-                        ? context.zh('榜单未更新，点击重试', '榜單未更新，點選重試')
-                        : context.zh('刷新热榜', '重新整理熱門榜單'),
-                    icon: Icon(
-                      filter == _Filter.all && !onlyFavorites
-                          ? Icons.shuffle_rounded
-                          : Icons.refresh_rounded,
-                    ),
-                    onPressed: filter == _Filter.all && !onlyFavorites
-                        ? () {
-                            selectionFeedback();
-                            setState(_shuffleAll);
-                          }
-                        : refreshing
+                        ? context.zh('刷新推荐（使用缓存榜单）', '重新整理推薦（使用快取榜單）')
+                        : context.zh('刷新推荐', '重新整理推薦'),
+                    icon: const Icon(Icons.refresh_rounded),
+                    onPressed: refreshing
                         ? null
-                        : _refreshCharts,
+                        : () => _refreshCharts(manual: true),
                   ),
                 if (!history)
                   IconButton(
@@ -658,7 +641,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                 children: [
                   Expanded(
                     child: Text(
-                      context.zh('网络搜索暂不可用，显示本机结果', '網路搜尋暫不可用，顯示本機結果'),
+                      context.zh('在线搜索暂不可用，显示本机结果', '線上搜尋暫不可用，顯示本機結果'),
                       style: Theme.of(context).textTheme.bodySmall?.copyWith(
                         color: Theme.of(context).colorScheme.onSurfaceVariant,
                       ),
@@ -691,7 +674,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                       library.byId[drama.id] ?? drama,
                   ]),
                 )
-              : filter == _Filter.recommended && !onlyFavorites
+              : !onlyFavorites
               ? FutureBuilder<List<Drama>>(
                   future: ranked,
                   builder: (context, snapshot) {
@@ -719,15 +702,18 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                     );
                   },
                 )
-              : shelf(
-                  _results(
-                    filter == _Filter.all && !onlyFavorites
-                        ? [for (final id in _allOrder) ?library.byId[id]]
-                        : library.catalog,
-                  ),
-                ),
+              : shelf(_results(library.catalog)),
         ),
       ],
+    );
+    if (history) return scroll;
+    return RefreshIndicator(
+      notificationPredicate: (notification) =>
+          !onlyFavorites &&
+          query.isEmpty &&
+          defaultScrollNotificationPredicate(notification),
+      onRefresh: () => _refreshCharts(manual: true),
+      child: scroll,
     );
   }
 
@@ -787,8 +773,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                         FocusManager.instance.primaryFocus?.unfocus();
                         setState(() {
                           tab = index;
-                          if (tab == 0 && filter == _Filter.recommended) {
-                            ranked = library.ranked();
+                          if (tab == 0) {
+                            ranked = library.ranked(
+                              publisher: filter.publisher,
+                            );
                           }
                         });
                       },
