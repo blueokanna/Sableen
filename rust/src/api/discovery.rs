@@ -442,7 +442,7 @@ mod official {
                             .parse()
                             .ok()
                     })
-                    .filter(|value| (1..=u32::from(MAX_EPISODES)).contains(value))
+                    .filter(|value| (1..=MAX_EPISODES).contains(value))
             })
     }
 

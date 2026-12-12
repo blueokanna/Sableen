@@ -1,12 +1,12 @@
 //! Anonymous device registration and playback resolution.
 
-use super::playback::{self, Stream};
+use super::playback::{self, MAX_MEDIA};
 use super::profile::Profile;
 use super::sign;
 use super::spade;
 use super::tt;
 use crate::api::library::valid_address;
-use crate::http::routed_clients_with;
+use crate::http::{api_clients, routed_clients_with};
 use courierust::courierust_body::Body;
 use courierust::courierust_http::header::HeaderName;
 use courierust::courierust_http::response::Response;
@@ -25,7 +25,6 @@ const PLAYBACK_PATH: &str = "/novel/player/multi_video_model/player/v1";
 const SERIES_PATH: &str = "/novel/player/video_detail/v1/";
 const REGISTER_PATH: &str = "/service/2/device_register/";
 const MAX_API_BODY: usize = 8 << 20;
-const MAX_MEDIA: u32 = 512 << 20;
 const DEVICE_ATTEMPTS: usize = 3;
 
 struct Pending {
@@ -37,14 +36,6 @@ struct Pending {
 
 static PENDING: LazyLock<Mutex<HashMap<String, Pending>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
-
-pub struct Resolution {
-    pub profile: Profile,
-    pub stream: Stream,
-    pub key: Option<Zeroizing<[u8; 16]>>,
-    pub token: String,
-    pub duration_ms: u32,
-}
 
 #[derive(Clone, Debug)]
 pub struct SeriesEpisode {
@@ -68,7 +59,11 @@ pub struct SeriesInfo {
 /// An empty playback body or a device-rejection status rotates the anonymous
 /// installation, up to two fresh devices. A malformed model or a transport
 /// failure is returned immediately; repeating it would only spend identities.
-pub fn resolve(profile_json: &str, episode_id: &str, route: &str) -> Result<Resolution, String> {
+fn resolve(
+    profile_json: &str,
+    episode_id: &str,
+    route: &str,
+) -> Result<(Profile, playback::Playback), String> {
     if !(4..=25).contains(&episode_id.len()) || !episode_id.bytes().all(|b| b.is_ascii_digit()) {
         return Err("invalid Hongguo episode id".into());
     }
@@ -79,7 +74,7 @@ pub fn resolve(profile_json: &str, episode_id: &str, route: &str) -> Result<Reso
             register(&mut profile, route)?;
         }
         match playback(&profile, episode_id, route) {
-            Ok(raw) => return finish(raw, profile, episode_id),
+            Ok(raw) => return Ok((profile, playback::parse(&raw, episode_id)?)),
             Err(Failure::Other(error)) => return Err(error),
             Err(Failure::Empty) if attempt + 1 < DEVICE_ATTEMPTS => {
                 last = "the service returned an empty playback model".into();
@@ -101,39 +96,6 @@ pub fn resolve(profile_json: &str, episode_id: &str, route: &str) -> Result<Reso
         }
     }
     Err(last_or(&last, "Hongguo playback is unavailable"))
-}
-
-fn finish(
-    raw: Zeroizing<Vec<u8>>,
-    profile: Profile,
-    episode_id: &str,
-) -> Result<Resolution, String> {
-    let model = playback::parse(&raw, episode_id)?;
-    let stream = model
-        .best()
-        .ok_or("no playable Hongguo representation for this client")?;
-    let key = if stream.encrypted {
-        Some(spade::derive(stream.key_material.as_str())?)
-    } else {
-        None
-    };
-    Ok(Resolution {
-        token: token()?,
-        profile,
-        duration_ms: model.duration_ms,
-        stream: Stream {
-            url: stream.url.clone(),
-            size: stream.size,
-            height: stream.height,
-            width: stream.width,
-            codec: stream.codec.clone(),
-            definition: stream.definition.clone(),
-            hls: stream.hls,
-            encrypted: stream.encrypted,
-            key_material: Default::default(),
-        },
-        key,
-    })
 }
 
 /// Loads a complete episode list through the anonymous player detail API.
@@ -225,7 +187,7 @@ fn series_request(
     headers.push(("cache-control".into(), "no-store".into()));
 
     let mut error = String::from("no supported system proxy route");
-    for client in routed_clients_with(route, MAX_API_BODY, Duration::from_secs(12)) {
+    for client in api_clients(route, MAX_API_BODY) {
         let mut request = client.request(&url, courierust::courierust_http::method::Method::POST);
         for (name, value) in &headers {
             let name = HeaderName::from_bytes(name.as_bytes())
@@ -577,7 +539,7 @@ fn playback(
     headers.push(("cache-control".into(), "no-store".into()));
 
     let mut error = String::from("no supported system proxy route");
-    for client in routed_clients_with(route, MAX_API_BODY, Duration::from_secs(12)) {
+    for client in api_clients(route, MAX_API_BODY) {
         let mut request = client.request(&url, courierust::courierust_http::method::Method::POST);
         for (name, value) in &headers {
             let name = HeaderName::from_bytes(name.as_bytes())
@@ -715,23 +677,41 @@ pub struct Prepared {
     pub size: u32,
     pub duration_ms: u32,
     pub encrypted: bool,
+    pub qualities: Vec<(u32, u32)>,
+    pub selected: u32,
 }
 
-pub fn prepare(profile_json: &str, episode_id: &str, route: &str) -> Result<Prepared, String> {
-    let resolution = resolve(profile_json, episode_id, route)?;
-    if !valid_address(&resolution.stream.url) {
-        return Err("resolved media URL is not a public HTTPS address".into());
-    }
-    let token = resolution.token;
-    let profile_json = resolution.profile.to_json()?;
-    let stream_url = resolution.stream.url;
-    let size = resolution.stream.size;
-    let duration_ms = resolution.duration_ms;
-    let encrypted = resolution.stream.encrypted;
+pub fn prepare(
+    profile_json: &str,
+    episode_id: &str,
+    route: &str,
+    preferred: u32,
+) -> Result<Prepared, String> {
+    let (profile, model) = resolve(profile_json, episode_id, route)?;
+    let duration_ms = model.duration_ms;
+    let mut streams = model.playable();
+    let index = playback::select(&streams, preferred)
+        .ok_or("no playable Hongguo representation for this client")?;
+    let qualities = streams
+        .iter()
+        .filter(|s| s.short_edge() > 0)
+        .map(|s| (s.width, s.height))
+        .collect();
+    let stream = streams.swap_remove(index);
+    let selected = stream.short_edge();
+    let token = token()?;
+    let profile_json = profile.to_json()?;
+    let stream_url = stream.url;
+    let size = stream.size;
+    let encrypted = stream.encrypted;
     let pending = Pending {
         url: stream_url.clone(),
         size,
-        key: resolution.key,
+        key: if encrypted {
+            Some(spade::derive(stream.key_material.as_str())?)
+        } else {
+            None
+        },
         created: Instant::now(),
     };
     let mut sessions = PENDING
@@ -747,6 +727,8 @@ pub fn prepare(profile_json: &str, episode_id: &str, route: &str) -> Result<Prep
         size,
         duration_ms,
         encrypted,
+        qualities,
+        selected,
     })
 }
 

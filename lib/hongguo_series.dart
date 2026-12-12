@@ -1,9 +1,6 @@
-import 'package:shared_preferences/shared_preferences.dart';
-
 import 'episode_media.dart';
-import 'hongguo_playback.dart';
+import 'hongguo_session.dart';
 import 'native_stream.dart';
-import 'playback_deadline.dart';
 import 'src/rust/api/hongguo.dart';
 import 'src/rust/api/library.dart';
 
@@ -11,21 +8,15 @@ import 'src/rust/api/library.dart';
 /// anonymous app API. Existing verified public previews/full files are kept;
 /// missing entries become app-backed episodes with no web fallback.
 Future<Drama> hydrateHongguoSeries(Drama drama) async {
-  final store = SharedPreferencesAsync();
-  final profile = await store.getString(hongguoProfileKey) ?? '';
-  final apiRoute = await systemMediaRoute(
-    Uri.parse('https://api5-normal-sinfonlinea.fqnovel.com/'),
+  final apiRoute = await systemMediaRoute(hongguoOrigin);
+  final series = await hongguoSession.run<HongguoSeries>(
+    (profile) => loadHongguoSeries(
+      profileJson: profile,
+      seriesId: drama.id,
+      proxyRoute: apiRoute,
+    ).timeout(const Duration(seconds: 75)),
+    (value) => value.profileJson,
   );
-  final series = await loadHongguoSeries(
-    profileJson: profile,
-    seriesId: drama.id,
-    proxyRoute: apiRoute,
-  ).withPlaybackDeadline(const Duration(seconds: 75), (_) async {});
-  try {
-    await store.setString(hongguoProfileKey, series.profileJson);
-  } on Exception {
-    // A transient storage failure must not hide a successfully loaded list.
-  }
   final existing = {for (final episode in drama.episodes) episode.id: episode};
   final episodes = <Episode>[];
   final published = <String>[];

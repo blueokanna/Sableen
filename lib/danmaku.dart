@@ -169,19 +169,91 @@ class DanmakuOverlay extends StatefulWidget {
     super.key,
     required this.position,
     required this.settings,
+    required this.rate,
   });
   final ValueListenable<int> position;
   final DanmakuSettings settings;
+
+  /// Media time per wall-clock second. Zero freezes the overlay.
+  final double rate;
 
   @override
   State<DanmakuOverlay> createState() => _DanmakuOverlayState();
 }
 
-class _DanmakuOverlayState extends State<DanmakuOverlay> {
+int _firstCueAfter(List<DanmakuCue> cues, double time) {
+  var start = 0;
+  var end = cues.length;
+  while (start < end) {
+    final middle = (start + end) ~/ 2;
+    if (cues[middle].timeMs <= time) {
+      start = middle + 1;
+    } else {
+      end = middle;
+    }
+  }
+  return start;
+}
+
+class _DanmakuOverlayState extends State<DanmakuOverlay>
+    with SingleTickerProviderStateMixin {
   final _layoutCache = _DanmakuLayoutCache();
+  late final _clock = AnimationController.unbounded(vsync: this);
+  bool _reduced = false;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.position.addListener(_sync);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _reduced = TheaterMotion.reduced(context);
+    _sync();
+  }
+
+  @override
+  void didUpdateWidget(DanmakuOverlay oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.position != widget.position) {
+      oldWidget.position.removeListener(_sync);
+      widget.position.addListener(_sync);
+    }
+    if (oldWidget.position != widget.position ||
+        oldWidget.settings != widget.settings ||
+        oldWidget.rate != widget.rate) {
+      _sync();
+    }
+  }
+
+  // Bridge sparse decoder timestamps on the display clock. Stop interpolating
+  // if samples cease, and skip frame scheduling between groups of comments.
+  void _sync() {
+    final now = widget.position.value.toDouble();
+    final settings = widget.settings;
+    final cues = settings.cues;
+    final first = _firstCueAfter(cues, now - 8000 / settings.speed);
+    const horizon = Duration(milliseconds: 400);
+    final target = now + horizon.inMilliseconds * widget.rate;
+    if (_reduced ||
+        widget.rate <= 0 ||
+        first == cues.length ||
+        cues[first].timeMs > target) {
+      _clock.value = now;
+      return;
+    }
+    if (!_clock.isAnimating || (_clock.value - now).abs() > 100) {
+      _clock.value = now;
+    }
+    _clock.animateTo(target, duration: horizon);
+  }
 
   @override
   void dispose() {
+    widget.position.removeListener(_sync);
+    _clock.dispose();
     _layoutCache.clear();
     super.dispose();
   }
@@ -191,9 +263,10 @@ class _DanmakuOverlayState extends State<DanmakuOverlay> {
     child: RepaintBoundary(
       child: CustomPaint(
         painter: _DanmakuPainter(
-          widget.position,
+          _clock,
           widget.settings,
           _layoutCache,
+          _reduced,
         ),
       ),
     ),
@@ -241,11 +314,12 @@ class _DanmakuLayoutCache {
 }
 
 class _DanmakuPainter extends CustomPainter {
-  _DanmakuPainter(this.position, this.settings, this.cache)
+  _DanmakuPainter(this.position, this.settings, this.cache, this.reduced)
     : super(repaint: position);
-  final ValueListenable<int> position;
+  final Animation<double> position;
   final DanmakuSettings settings;
   final _DanmakuLayoutCache cache;
+  final bool reduced;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -257,16 +331,8 @@ class _DanmakuPainter extends CustomPainter {
     final timespan = 8000 / settings.speed;
     final before = position.value - timespan;
     final cues = settings.cues;
-    var start = 0;
-    var end = cues.length;
-    while (start < end) {
-      final middle = (start + end) ~/ 2;
-      if (cues[middle].timeMs <= before) {
-        start = middle + 1;
-      } else {
-        end = middle;
-      }
-    }
+    final start = _firstCueAfter(cues, before);
+    if (start == cues.length || cues[start].timeMs > position.value) return;
     final laneEdge = List<double>.filled(rows, double.negativeInfinity);
     cache.prepare(size.width * .85, settings.opacity);
     canvas.save();
@@ -275,11 +341,12 @@ class _DanmakuPainter extends CustomPainter {
       final cue = cues[i];
       if (cue.timeMs > position.value) break;
       final painter = cache.get(cue.text);
-      final x =
-          size.width -
-          (position.value - cue.timeMs) /
-              timespan *
-              (size.width + painter.width);
+      final x = reduced
+          ? 12.0
+          : size.width -
+                (position.value - cue.timeMs) /
+                    timespan *
+                    (size.width + painter.width);
       final lane = i % rows;
       if (x > laneEdge[lane] + 12) {
         painter.paint(canvas, Offset(x, 44 + 25.0 * lane));
@@ -291,5 +358,7 @@ class _DanmakuPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_DanmakuPainter oldDelegate) =>
-      oldDelegate.settings != settings || oldDelegate.position != position;
+      oldDelegate.settings != settings ||
+      oldDelegate.position != position ||
+      oldDelegate.reduced != reduced;
 }

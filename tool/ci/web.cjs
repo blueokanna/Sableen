@@ -83,8 +83,8 @@ function playbackSource(episode, renditions, base) {
   ).href;
 }
 
-async function showAll(page) {
-  const filter = { name: '全部', exact: true };
+async function selectChannel(page, name) {
+  const filter = { name, exact: true };
   await page.getByRole('checkbox', filter).press('Space');
   await page.getByRole('checkbox', { ...filter, checked: true }).waitFor();
 }
@@ -101,6 +101,68 @@ async function searchTitles(page, title) {
   await editor.fill(title);
   await clear.waitFor();
   await editor.press('Enter');
+}
+
+async function checkPlaybackControls(page, publisher) {
+  await page.mouse.move(85, 80);
+  if (publisher === '红果短剧') {
+    await page.getByRole('button', { name: '1×', exact: true }).press('Enter');
+    await page.getByText('1.25×', { exact: true }).last().click();
+  }
+  await page.waitForFunction(
+    () => document.querySelector('video')?.playbackRate === 1.25,
+  );
+  if (publisher === '红果漫剧' && await page.evaluate(() => document.pictureInPictureEnabled)) {
+    await page.getByRole('button', { name: '更多播放设置' }).press('Enter');
+    await page.getByLabel(/小窗播放/).first().press('Enter');
+    await page.waitForFunction(
+      () => document.pictureInPictureElement?.tagName === 'VIDEO',
+    );
+    const time = await page.evaluate(() => document.pictureInPictureElement.currentTime);
+    await page.waitForFunction(
+      (t) => document.pictureInPictureElement?.currentTime > t + 0.4,
+      time,
+    );
+    await page.evaluate(() => document.exitPictureInPicture());
+    console.log('Verified picture-in-picture playback');
+  }
+}
+
+async function openPausedQualityPicker(page) {
+  await page.mouse.move(110, 90);
+  await page.getByRole('button', { name: '暂停', exact: true }).last().press('Enter');
+  await page.waitForFunction(() => document.querySelector('video')?.paused === true);
+  await page.getByRole('button', { name: '播放', exact: true }).last().waitFor();
+  const before = await page.locator('video').evaluate(v => ({
+    width: v.videoWidth,
+    height: v.videoHeight,
+    time: v.currentTime,
+  }));
+  const label = `${Math.min(before.width, before.height)}P`;
+  await page.getByRole('button', { name: label, exact: true }).evaluate(el => el.click());
+  return before;
+}
+
+async function checkPreviews(page, charts) {
+  for (const [publisher, drama] of charts) {
+    const preview = drama.episodes.find(e => e.sha256 && e.durationMs < e.listedMs - 1000);
+    assert(preview, `Missing public preview for ${drama.title}`);
+    await selectChannel(page, publisher);
+    await searchTitles(page, drama.title);
+    await page.getByRole('button', { name: drama.title }).first().press('Enter');
+    await page.getByRole('dialog').getByRole('button', { name: /播放片段/ }).first().press('Enter');
+    await page.waitForFunction((url) => {
+      const video = document.querySelector('video');
+      return video?.currentSrc === url && video.currentTime > 0.5 && video.videoWidth > 0;
+    }, preview.url);
+    await checkPlaybackControls(page, publisher);
+    const { width, height } = await openPausedQualityPicker(page);
+    await page.getByText(`本集仅提供 ${width}×${height}`, { exact: false }).waitFor();
+    await page.keyboard.press('Escape');
+    await page.getByRole('button', { name: '返回', exact: true }).first().press('Enter');
+    await page.getByRole('tab', { name: '历史纪录' }).waitFor();
+    console.log('Verified preview', drama.title, `${width}×${height}`);
+  }
 }
 
 async function checkOnlineDiscovery(browser, url) {
@@ -164,7 +226,6 @@ async function checkOnlineDiscovery(browser, url) {
     assert.equal(context.pages().length, 1);
     await page.keyboard.press("Escape");
     await page.getByRole("dialog").waitFor({ state: "hidden" });
-    await showAll(page);
     await searchTitles(page, bundled.title);
     await page
       .getByRole("button", { name: new RegExp(bundled.title) })
@@ -200,7 +261,6 @@ async function checkEpisodeTransition(browser, url, drama, renditions) {
     const page = await context.newPage();
     await page.goto(url);
     await page.locator("flt-semantics-placeholder").dispatchEvent("click");
-    await showAll(page);
     await searchTitles(page, drama.title);
     await page
       .getByRole("button", { name: drama.title, exact: false })
@@ -272,7 +332,11 @@ async function checkEpisodeTransition(browser, url, drama, renditions) {
         })
         .press("Enter");
     }
-    await page.getByText(episodes[index].title, { exact: true }).last().click();
+    // The accessible name includes the episode's current resume point.
+    await page
+      .getByRole("dialog")
+      .getByRole("button", { name: episodes[index].title })
+      .press("Enter");
     await page.waitForFunction(
       ({ element, original }) =>
         element.isConnected &&
@@ -297,8 +361,10 @@ async function checkStreamingRanges(browser, appUrl) {
   wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34);
   wav.write('data', 36); wav.writeUInt32LE(wav.length - 44, 40);
   const ranges = [];
+  const credentials = [];
   const publisher = http.createServer((req, res) => {
     ranges.push(req.headers.range);
+    if (req.headers.cookie || req.headers.authorization) credentials.push(req.url);
     const match = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range || '');
     const start = match ? Number(match[1]) : 0;
     const end = match?.[2] ? Math.min(Number(match[2]), wav.length - 1) : wav.length - 1;
@@ -312,6 +378,7 @@ async function checkStreamingRanges(browser, appUrl) {
   await new Promise(resolve => publisher.listen(0, '127.0.0.1', resolve));
   const context = await browser.newContext();
   try {
+    await context.addCookies([{ name: 'test', value: 'media', url: appUrl }]);
     const page = await context.newPage();
     for (let i = 0; i < 2; i++) {
       await page.goto(appUrl);
@@ -338,6 +405,7 @@ async function checkStreamingRanges(browser, appUrl) {
       }), `http://127.0.0.1:${publisher.address().port}/segment`);
       assert.equal(length, 44);
       assert(ranges.slice(previous).includes('bytes=0-43'), 'Expected a fresh segment request');
+      assert.deepEqual(credentials, [], 'Media requests must omit credentials');
       assert.deepEqual(await page.evaluate(() => caches.keys()), []);
     }
     await page.evaluate(() => navigator.serviceWorker.register(
@@ -377,8 +445,15 @@ async function test() {
       ),
     );
     page.on("response", (res) => {
-      if (res.status() >= 400)
-        console.error("HTTP", res.status(), new URL(res.url()).hostname);
+      if (res.status() < 400) return;
+      const target = new URL(res.url());
+      if (target.origin === new URL(url).origin) {
+        // The static server deliberately exercises the local catalog fallback.
+        if (res.status() === 404 && ['/api/discovery', '/api/search'].includes(target.pathname)) return;
+        errors.push(`HTTP ${res.status()} ${target.pathname}`);
+      } else {
+        console.error('HTTP', res.status(), target.hostname);
+      }
     });
     await page.goto(`http://127.0.0.1:${server.address().port}`);
     await page.locator("flt-semantics-placeholder").dispatchEvent("click");
@@ -388,7 +463,9 @@ async function test() {
     });
     await recommended.waitFor();
     assert.equal(await recommended.getAttribute("aria-checked"), "true");
-    await showAll(page);
+    await selectChannel(page, '红果短剧');
+    await selectChannel(page, '红果漫剧');
+    await selectChannel(page, '猜你喜欢');
     const renditions = JSON.parse(
       fs.readFileSync(
         path.join(root, "assets/assets/renditions/index.json"),
@@ -432,7 +509,7 @@ async function test() {
     await removeFavorite.waitFor();
     await page.reload();
     await page.locator("flt-semantics-placeholder").dispatchEvent("click");
-    await showAll(page);
+    await recommended.waitFor();
     await page.getByRole('button', {name: '我的收藏', exact: true}).press('Enter');
     await cards[0].waitFor();
     await cards[1].waitFor({ state: "hidden" });
@@ -441,6 +518,11 @@ async function test() {
     await page.getByRole('button', {name: '退出收藏', exact: true}).press('Enter');
     assert.deepEqual(errors, []);
     if (process.env.SABLEEN_VERIFY_PLAYBACK === "false") {
+      if (process.env.SABLEEN_VERIFY_PREVIEWS === 'true') {
+        await checkPreviews(page, charts);
+        assert.deepEqual(errors, []);
+        return;
+      }
       const preview = charts.findIndex(
         ([, drama]) => !fullEpisodes(drama).some(Boolean),
       );
@@ -480,7 +562,8 @@ async function test() {
     const savedSizes = new Map();
     for (const [publisher, title, episode, total, index] of titles) {
       console.log("Testing", publisher, title);
-      await page.getByRole("checkbox", { name: publisher }).press("Space");
+      await selectChannel(page, publisher);
+      await searchTitles(page, title);
       await page
         .getByRole("button", { name: title, exact: false })
         .first()
@@ -514,31 +597,7 @@ async function test() {
       );
       await page.keyboard.press("Escape");
       let saved = episode;
-      await page
-        .getByRole("button", { name: "1×", exact: true })
-        .press("Enter");
-      await page.getByText("1.25×", { exact: true }).last().click();
-      await page.waitForFunction(
-        () => document.querySelector("video")?.playbackRate === 1.25,
-      );
-      if (
-        publisher === "红果漫剧" &&
-        (await page.evaluate(() => document.pictureInPictureEnabled))
-      ) {
-        await page.mouse.move(80, 80);
-        await page.getByRole("button", { name: "小窗播放" }).press("Enter");
-        await page.waitForFunction(
-          () => document.pictureInPictureElement?.tagName === "VIDEO",
-        );
-        const time = await page.evaluate(
-          () => document.pictureInPictureElement.currentTime,
-        );
-        await page.waitForFunction(
-          (t) => document.pictureInPictureElement?.currentTime > t + 0.4,
-          time,
-        );
-        await page.evaluate(() => document.exitPictureInPicture());
-      }
+      await checkPlaybackControls(page, publisher);
       if (publisher === "红果短剧") {
         await page
           .locator("video")
@@ -562,7 +621,7 @@ async function test() {
         await page.waitForFunction(
           () => {
             const v = document.querySelector("video");
-            return v?.currentTime >= v?.duration * 0.45;
+            return v && !v.paused && !v.seeking && v.currentTime >= v.duration * 0.45;
           },
           null,
           { timeout: 4500 },
@@ -572,29 +631,11 @@ async function test() {
         const alternate = episode.encodings.find(
           (f) => f.sha256 !== episode.sha256,
         );
-        await page.mouse.move(110, 90);
+        const before = await openPausedQualityPicker(page);
+        await page.getByText(`正在播放 ${before.width}×${before.height}`).waitFor();
         await page
-          .getByRole("button", { name: "暂停", exact: true })
-          .last()
-          .press("Enter");
-        await page.waitForFunction(
-          () => document.querySelector("video")?.paused === true,
-        );
-        const before = await page
-          .locator("video")
-          .first()
-          .evaluate((v) => ({
-            w: v.videoWidth,
-            h: v.videoHeight,
-            time: v.currentTime,
-          }));
-        await page
-          .getByRole("button", { name: `${before.w}×${before.h}`, exact: true })
-          .press("Enter");
-        await page
-          .getByText(`${alternate.width}×${alternate.height}`, { exact: true })
-          .last()
-          .click();
+          .getByRole("button", { name: `${alternate.width}×${alternate.height}` })
+          .evaluate(el => el.click());
         await page.waitForFunction(
           ({ width, height, time }) => {
             const v = document.querySelector("video");

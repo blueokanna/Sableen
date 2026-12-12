@@ -8,11 +8,16 @@ import 'package:web/web.dart' as web;
 
 import 'download_status.dart';
 import 'episode_media.dart';
+import 'playback_source.dart';
 import 'src/rust/api/library.dart';
 
 bool prefetchableMedia(Episode episode) => false;
 
-Future<String?> prepareCencPlayback(Episode episode, String? local) async {
+Future<PlaybackSource?> prepareCencPlayback(
+  Episode episode,
+  String? local,
+  PlaybackRequest request,
+) async {
   if (episode.clearKeyUrl != null) {
     throw UnsupportedError('CENC requires the native player');
   }

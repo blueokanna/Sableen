@@ -10,6 +10,13 @@ pub struct HongguoPlayback {
     pub bytes: u32,
     pub duration_ms: u32,
     pub encrypted: bool,
+    pub qualities: Vec<HongguoQuality>,
+    pub selected: u32,
+}
+
+pub struct HongguoQuality {
+    pub width: u32,
+    pub height: u32,
 }
 
 pub struct HongguoEpisode {
@@ -63,10 +70,16 @@ pub fn resolve_hongguo_playback(
     profile_json: String,
     episode_id: String,
     proxy_route: String,
+    preferred_short_edge: u32,
 ) -> Result<HongguoPlayback, String> {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let prepared = api::prepare(&profile_json, &episode_id, &proxy_route)?;
+        let prepared = api::prepare(
+            &profile_json,
+            &episode_id,
+            &proxy_route,
+            preferred_short_edge,
+        )?;
         Ok(HongguoPlayback {
             token: prepared.token,
             profile_json: prepared.profile_json,
@@ -74,11 +87,17 @@ pub fn resolve_hongguo_playback(
             bytes: prepared.size,
             duration_ms: prepared.duration_ms,
             encrypted: prepared.encrypted,
+            qualities: prepared
+                .qualities
+                .into_iter()
+                .map(|(width, height)| HongguoQuality { width, height })
+                .collect(),
+            selected: prepared.selected,
         })
     }
     #[cfg(target_arch = "wasm32")]
     {
-        let _ = (profile_json, episode_id, proxy_route);
+        let _ = (profile_json, episode_id, proxy_route, preferred_short_edge);
         Err("Hongguo app playback requires the native client".into())
     }
 }

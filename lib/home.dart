@@ -62,19 +62,27 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     ranked = library.ranked();
     unawaited(_refreshCharts());
     chartTimer = Timer.periodic(const Duration(minutes: 5), (_) {
-      if (WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
-        unawaited(_refreshCharts());
-      }
+      _refreshIfDue();
     });
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed &&
-        DateTime.now().difference(lastRefresh ?? DateTime(2000)).inMinutes >=
-            5) {
-      unawaited(_refreshCharts());
+    if (state == AppLifecycleState.resumed) _refreshIfDue();
+  }
+
+  void _refreshIfDue() {
+    if (enteringTheater ||
+        tab != 0 ||
+        query.isNotEmpty ||
+        onlyFavorites ||
+        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed ||
+        ModalRoute.isCurrentOf(context) == false) {
+      return;
     }
+    final last = lastRefresh;
+    if (last != null && DateTime.now().difference(last).inMinutes < 5) return;
+    unawaited(_refreshCharts());
   }
 
   @override
@@ -387,7 +395,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     } finally {
       enteringTheater = false;
     }
-    if (mounted) _setFilter(filter);
+    if (mounted && tab == 0) {
+      _setFilter(filter);
+      _refreshIfDue();
+    }
   }
 
   Future<void> _clear() async {
@@ -779,6 +790,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                             );
                           }
                         });
+                        if (tab == 0) _refreshIfDue();
                       },
                     ),
                   ),

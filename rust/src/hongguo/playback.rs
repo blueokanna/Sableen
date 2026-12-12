@@ -6,12 +6,14 @@
 
 use super::aes::cbc_decrypt;
 use super::hash::sha512;
+use crate::api::library::valid_address;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use nextjson::Value;
 use zeroize::Zeroizing;
 
 const MAX_RESPONSE: usize = 8 << 20;
+pub(super) const MAX_MEDIA: u32 = 512 << 20;
 const URL_CONSTANT: &str = concat!(
     "4dd4c2e6b83162090e52b3c7a6733ba41cb2462b829ab58a196b39db57177524",
     "f49baf7f08e8d68d26a72e37c1a95a2f1f05a51892aef2949732b62a38aadd58"
@@ -23,7 +25,6 @@ pub struct Stream {
     pub height: u32,
     pub width: u32,
     pub codec: String,
-    pub definition: String,
     pub hls: bool,
     pub encrypted: bool,
     /// Wrapped key material, zeroized when the model is dropped.
@@ -99,10 +100,12 @@ pub fn parse(raw: &[u8], episode_id: &str) -> Result<Playback, String> {
     let model = entry
         .get("video_model")
         .ok_or("playback model is missing")?;
+    let decoded;
     let model = if let Some(text) = model.as_str() {
-        nextjson::from_str::<Value>(text).map_err(|_| "playback model is not JSON")?
+        decoded = nextjson::from_str::<Value>(text).map_err(|_| "playback model is not JSON")?;
+        &decoded
     } else {
-        model.clone()
+        model
     };
     let seed = model
         .get("key_seed")
@@ -119,15 +122,10 @@ pub fn parse(raw: &[u8], episode_id: &str) -> Result<Playback, String> {
         .map(|seconds| (seconds * 1000.0).round() as u32)
         .unwrap_or(0);
 
-    let (items, dynamic) = representations(&model)?;
-    if dynamic {
-        return Err(
-            "playback model uses DASH with a separate audio track; a single MP4 is required".into(),
-        );
-    }
+    let items = representations(model)?;
 
     let mut streams = Vec::with_capacity(items.len());
-    for item in &items {
+    for item in items {
         let meta = item.get("video_meta").unwrap_or(item);
         let vtype = text_or(meta, item, "vtype");
         let mut stream = Stream {
@@ -136,8 +134,8 @@ pub fn parse(raw: &[u8], episode_id: &str) -> Result<Playback, String> {
             height: number_or(meta, item, "vheight"),
             width: number_or(meta, item, "vwidth"),
             codec: text_or(meta, item, "codec_type"),
-            definition: text_or(meta, item, "definition"),
             hls: vtype.eq_ignore_ascii_case("dash")
+                || vtype.eq_ignore_ascii_case("hls")
                 || item.get("hls").is_some_and(truthy)
                 || !text(item, "m3u8").is_empty(),
             encrypted: false,
@@ -147,8 +145,9 @@ pub fn parse(raw: &[u8], episode_id: &str) -> Result<Playback, String> {
             let Ok(url) = playback_url(text(item, field), seed) else {
                 continue;
             };
-            if stream.url.is_empty() {
+            if valid_address(&url) {
                 stream.url = url;
+                break;
             }
         }
         let info = item.get("encrypt_info");
@@ -190,63 +189,66 @@ pub fn parse(raw: &[u8], episode_id: &str) -> Result<Playback, String> {
     })
 }
 
-fn representations(model: &Value) -> Result<(Vec<Value>, bool), String> {
-    let mut items = match model.get("video_list") {
+fn representations(model: &Value) -> Result<Vec<&Value>, String> {
+    let items = match model.get("video_list") {
         None | Some(Value::Null) => Vec::new(),
-        Some(Value::Array(list)) => list.to_vec(),
+        Some(Value::Array(list)) => list.iter().collect(),
         Some(value) => {
             let Some(map) = value.as_object() else {
                 return Err("playback video_list is not an array or object".into());
             };
-            map.iter().map(|(_, value)| value.clone()).collect()
+            map.iter().map(|(_, value)| value).collect()
         }
     };
     if !items.is_empty() {
-        return Ok((items, false));
+        return Ok(items);
     }
-    let Some(dynamic) = model.get("dynamic_video") else {
-        return Err("playback model contains no representations".into());
-    };
-    let dynamic = if let Some(text) = dynamic.as_str() {
-        nextjson::from_str::<Value>(text).map_err(|_| "playback dynamic model is not JSON")?
-    } else {
-        dynamic.clone()
-    };
-    let dynamic = dynamic
-        .as_object()
-        .ok_or("playback dynamic model is not an object")?;
-    items = dynamic
-        .get("dynamic_video_list")
-        .and_then(Value::as_array)
-        .map(|list| list.to_vec())
-        .unwrap_or_default();
-    if items.is_empty() {
-        return Err("playback model contains no representations".into());
+    if model.get("dynamic_video").is_some() {
+        return Err(
+            "playback model uses DASH with a separate audio track; a single MP4 is required".into(),
+        );
     }
-    // A dynamic model is segmented and normally carries audio separately.
-    // This pipeline only serves a single muxed MP4, so never hand the player a
-    // silent video-only representation.
-    Ok((items, true))
+    Err("playback model contains no representations".into())
+}
+
+impl Stream {
+    pub fn short_edge(&self) -> u32 {
+        self.width.min(self.height)
+    }
 }
 
 impl Playback {
-    /// Chooses the highest suitable muxed MP4. HLS, DASH, ByteVC2 and encrypted
-    /// representations without recoverable key material are never selected:
-    /// handing those to the local proxy would produce a broken or silent track.
-    pub fn best(&self) -> Option<&Stream> {
-        let suitable = |stream: &Stream| {
+    /// One muxed MP4 per short edge, in descending order. Unknown dimensions
+    /// remain playable only as a last resort and never create a menu entry.
+    pub fn playable(mut self) -> Vec<Stream> {
+        self.streams.retain(|stream| {
             let codec = stream.codec.to_ascii_lowercase();
             !stream.hls
-                && stream.url.starts_with("https://")
+                && stream.size <= MAX_MEDIA
                 && !codec.contains("bytevc2")
                 && !codec.contains("bvc2")
                 && (!stream.encrypted || !stream.key_material.is_empty())
-        };
+        });
         self.streams
-            .iter()
-            .filter(|stream| suitable(stream))
-            .max_by_key(|stream| (stream.height, stream.size))
+            .sort_by_key(|s| std::cmp::Reverse((s.short_edge(), s.size)));
+        self.streams.dedup_by_key(|s| s.short_edge());
+        self.streams
     }
+}
+
+/// For a missing preference, use the next lower quality or the smallest
+/// known size. Zero requests the highest available quality.
+pub fn select(streams: &[Stream], preferred: u32) -> Option<usize> {
+    let known = streams.iter().take_while(|s| s.short_edge() > 0).count();
+    if preferred == 0 || known == 0 {
+        return (!streams.is_empty()).then_some(0);
+    }
+    Some(
+        streams[..known]
+            .iter()
+            .position(|s| s.short_edge() <= preferred)
+            .unwrap_or(known - 1),
+    )
 }
 
 fn number(value: &Value, name: &str) -> Option<u32> {
@@ -372,13 +374,43 @@ mod tests {
             r#"{"720p":{"main_url":"https://cdn.example/high.mp4","vheight":720,"vwidth":1280,"size":4096,"codec_type":"h264"}}"#,
         );
         let parsed = parse(&raw, "12345").unwrap();
-        let stream = parsed.best().unwrap();
+        let stream = parsed.playable().remove(0);
         assert_eq!(stream.url, "https://cdn.example/high.mp4");
         assert_eq!(
             (stream.width, stream.height, stream.size),
             (1280, 720, 4096)
         );
         assert_eq!(stream.codec, "h264");
+    }
+
+    #[test]
+    fn quality_is_selected_by_short_edge_from_safe_muxed_streams() {
+        let raw = model(
+            r#"[
+          {"main_url":"https://cdn.example/portrait","vwidth":720,"vheight":1280,"size":200},
+          {"main_url":"https://cdn.example/smaller","vwidth":720,"vheight":1280,"size":100},
+          {"main_url":"https://cdn.example/high","vwidth":1922,"vheight":1080},
+          {"main_url":"https://127.0.0.1/private","vwidth":2560,"vheight":1440},
+          {"main_url":"http://cdn.example/unsafe","backup_url":"https://cdn.example/low","vwidth":480,"vheight":854},
+          {"main_url":"https://cdn.example/oversize","vwidth":3840,"vheight":2160,"size":536870913},
+          {"main_url":"https://cdn.example/hls","vtype":"hls","vwidth":960,"vheight":540},
+          {"main_url":"https://cdn.example/bvc2","codec_type":"ByteVC2","vwidth":640,"vheight":360},
+          {"main_url":"https://cdn.example/unknown"}
+        ]"#,
+        );
+        let streams = parse(&raw, "12345").unwrap().playable();
+        assert_eq!(
+            streams.iter().map(Stream::short_edge).collect::<Vec<_>>(),
+            [1080, 720, 480, 0]
+        );
+        assert_eq!(streams[1].url, "https://cdn.example/portrait");
+        assert_eq!(streams[2].url, "https://cdn.example/low");
+        assert_eq!(select(&streams, 0), Some(0));
+        assert_eq!(select(&streams, 720), Some(1));
+        assert_eq!(select(&streams, 600), Some(2));
+        assert_eq!(select(&streams, 360), Some(2));
+        assert_eq!(select(&streams[3..], 720), Some(0));
+        assert_eq!(select(&[], 720), None);
     }
 
     #[test]
@@ -393,7 +425,7 @@ mod tests {
             r#"[{"main_url":"https://cdn.example/v.mp4","video_meta":{"vheight":1080,"size":9000,"codec_type":"h264"},"encrypt_info":{"kid":"kid"}}]"#,
         );
         let parsed = parse(&raw, "12345").unwrap();
-        assert!(parsed.best().is_none());
+        assert!(parsed.playable().is_empty());
     }
 
     #[test]

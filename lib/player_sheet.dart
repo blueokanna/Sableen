@@ -8,6 +8,7 @@ Future<T?> showPlayerSheet<T>({
   required WidgetBuilder builder,
   required bool rotated,
   bool sidePanel = false,
+  double maxHeightRatio = 9 / 16,
 }) {
   final media = MediaQuery.of(Navigator.of(context).context);
   final pane = playbackPane(media);
@@ -27,7 +28,7 @@ Future<T?> showPlayerSheet<T>({
       anchorPoint: pane.center,
       sheetAnimationStyle: TheaterMotion.panel(context),
       useSafeArea: true,
-      scrollControlDisabledMaxHeightRatio: sidePanel ? .86 : 9 / 16,
+      scrollControlDisabledMaxHeightRatio: sidePanel ? .86 : maxHeightRatio,
       showDragHandle: true,
       builder: (context) => SafeArea(top: false, child: builder(context)),
     );

@@ -32,6 +32,8 @@ class Library extends ChangeNotifier {
   final Future<PublicSearch> Function(String query) _appSearch;
   final Future<Drama> Function(Drama) seriesLoader;
   final _seriesRequests = <String, Future<Drama>>{};
+  final _searchRequests = <String, Future<List<Drama>>>{};
+  final _castRequests = <String, Future<List<PublicCastMember>>>{};
   final _featured = <Publisher?, String>{};
   static const _historyKey = 'history.v1.builtin.public.v1';
   static const _favoritesKey = 'favorites.v1';
@@ -61,6 +63,15 @@ class Library extends ChangeNotifier {
     final id = catalogId(drama.id);
     if (!RegExp(r'^\d{1,30}$').hasMatch(id)) return const [];
     if (_cast[id] case final saved?) return saved;
+    return _castRequests.putIfAbsent(
+      id,
+      () => _loadCast(id).whenComplete(() {
+        _castRequests.remove(id);
+      }),
+    );
+  }
+
+  Future<List<PublicCastMember>> _loadCast(String id) async {
     final credits = await loadPublicCast(id);
     if (_cast.length >= 32 && !_cast.containsKey(id)) {
       _cast.remove(_cast.keys.first);
@@ -158,13 +169,24 @@ class Library extends ChangeNotifier {
     if (query.runes.length < 2) return localSearch(query);
     final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     final cached = _searchCache[query];
-    if (cached != null && now - cached.at < 60) {
+    if (cached != null && now >= cached.at && now - cached.at < 60) {
       final items = [for (final id in cached.ids) ?byId[id]];
-      if (items.isNotEmpty) return items;
+      if (items.length == cached.ids.length) return items;
     }
+    return _searchRequests.putIfAbsent(
+      query,
+      () => _search(query).whenComplete(() {
+        _searchRequests.remove(query);
+      }),
+    );
+  }
+
+  Future<List<Drama>> _search(String query) async {
     final titles = await _remoteSearch(query);
-    _addOnlineTitles(titles);
-    _catalogChanges.value++;
+    if (titles.isNotEmpty) {
+      _addOnlineTitles(titles);
+      _catalogChanges.value++;
+    }
     final ranked = rankSearchResults(
       query,
       byId.values,
@@ -172,7 +194,7 @@ class Library extends ChangeNotifier {
     );
     if (titles.isNotEmpty && ranked.isNotEmpty) {
       _searchCache[query] = (
-        at: now,
+        at: DateTime.now().millisecondsSinceEpoch ~/ 1000,
         ids: [for (final drama in ranked) drama.id],
       );
       while (_searchCache.length > 20) {
@@ -356,8 +378,7 @@ class Library extends ChangeNotifier {
     publishers = origins;
     downloadCatalog = [...previousCuts, ...titles.values];
     posters = covers;
-    await restoreFavorites();
-    await _restoreSearches();
+    await Future.wait([restoreFavorites(), _restoreSearches()]);
     await _restoreCharts();
     await _restoreSeriesCache();
     await _writes;
@@ -484,6 +505,7 @@ class Library extends ChangeNotifier {
   }
 
   void _addOnlineTitles(List<PublicTitle> titles, {bool fromChart = false}) {
+    if (titles.isEmpty) return;
     final current = {...byId};
     final origins = {...publishers};
     for (final title in titles) {
@@ -493,6 +515,7 @@ class Library extends ChangeNotifier {
           _online.containsKey(title.id)) {
         continue;
       }
+      _online.remove(title.id);
       _online[title.id] = title;
       if (fromChart || title.comic || !origins.containsKey(title.id)) {
         origins[title.id] = title.comic ? Publisher.comic : Publisher.hongguo;
@@ -508,6 +531,28 @@ class Library extends ChangeNotifier {
         publishedIds: const [],
         episodes: const [],
       );
+    }
+    // Bound search-only metadata, including the index used by recommendations.
+    // Keep the entire current response and every title with user state.
+    const searchLimit = 384;
+    if (!fromChart && _online.length > searchLimit) {
+      final retained = {
+        ..._popular,
+        ...favorites.value,
+        ..._hydrated.keys,
+        ..._seriesRequests.keys,
+        for (final entry in history) entry.drama,
+      };
+      final disposable = _online.keys
+          .where((id) => !retained.contains(id))
+          .toList();
+      // The new titles were moved to the end in response order.
+      final keep = max(searchLimit, titles.length);
+      for (final id in disposable.take(max(0, disposable.length - keep))) {
+        _online.remove(id);
+        current.remove(id);
+        origins.remove(id);
+      }
     }
     byId = current;
     publishers = origins;

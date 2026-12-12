@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -27,14 +28,22 @@ Future<String> _androidText(
       request.headers.set(HttpHeaders.cacheControlHeader, 'no-store');
       final response = await request.close();
       if (response.statusCode != HttpStatus.ok) {
+        await response.listen(null).cancel();
         if (attempt == 0 &&
             const {404, 502, 503, 504}.contains(response.statusCode) &&
             response.headers[HttpHeaders.retryAfterHeader] == null) {
-          await response.listen(null).cancel();
           await Future<void>.delayed(const Duration(seconds: 1));
           continue;
         }
+        if (response.statusCode < 500 ||
+            response.headers[HttpHeaders.retryAfterHeader] != null) {
+          throw const FormatException('Publisher refused the request');
+        }
         throw HttpException('HTTP ${response.statusCode}');
+      }
+      if (response.contentLength > limit) {
+        await response.listen(null).cancel();
+        throw const FormatException('Publisher response exceeds size limit');
       }
       final bytes = BytesBuilder(copy: false);
       await for (final chunk in response) {
@@ -95,6 +104,10 @@ Future<Uri> publisherPlaylist(String proxy, Episode episode) async {
         proxyRoute: proxy,
       ),
     );
+  } on TimeoutException {
+    rethrow;
+  } on IOException {
+    rethrow;
   } catch (_) {
     throw const FormatException('Expected one matching public episode stream');
   }
@@ -127,6 +140,10 @@ Future<List<Uri>> publisherSegments(
             proxyRoute: proxy,
           );
     return segments.map(Uri.parse).toList(growable: false);
+  } on TimeoutException {
+    rethrow;
+  } on IOException {
+    rethrow;
   } catch (_) {
     throw const FormatException('Invalid public episode playlist');
   }

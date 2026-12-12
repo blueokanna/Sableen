@@ -562,7 +562,7 @@ packages:
       path: rust_builder
       relative: true
     source: path
-    version: "1.0.3"
+    version: "1.0.4"
   safe_local_storage:
     dependency: transitive
     description:

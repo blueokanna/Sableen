@@ -231,6 +231,11 @@ void main() {
             body: PlaybackChrome(
               visible: true,
               portrait: size.height > size.width,
+              quickSetting: TextButton.icon(
+                onPressed: () {},
+                icon: const Icon(Icons.tune_rounded),
+                label: const Text('1080P'),
+              ),
               back: const BackButton(),
               actions: [
                 for (var i = 0; i < 7; i++)
@@ -251,6 +256,12 @@ void main() {
         ),
       );
       expect(tester.takeException(), isNull);
+      expect(
+        tester
+            .getRect(find.text('1080P'))
+            .overlaps(tester.getRect(find.byType(BackButton))),
+        isFalse,
+      );
       await tester.tap(find.byTooltip('选集'));
       expect(activations, 1);
       expect(find.byType(Slider).hitTestable(), findsOneWidget);

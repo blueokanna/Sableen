@@ -4,23 +4,23 @@
 
 Sableen 是独立维护的跨平台短剧与漫剧客户端，支持游客浏览、搜索和播放。Flutter 负责界面与播放器交互，Rust 负责公开榜单与关键词检索、推荐排序、剧单和媒体校验。观看进度、收藏、最近搜索和界面偏好保存在本机。
 
-<p align="center"><img src="docs/screenshots/windows-theater.webp" alt="Windows 剧场首页，显示分类筛选、搜索和双列作品卡片" width="960"></p>
+<p align="center"><img src="docs/screenshots/windows-theater.webp" alt="Windows 剧场首页的三个推荐频道、搜索和双列作品卡片" width="960"></p>
 
 ## 界面预览
 
 以下截图采集自本地编译的 Windows 与 Android 应用。
 
-| Android 剧场 | 漫剧筛选 | 分集选择 |
+| Android 剧场 | 红果漫剧 | 界面设置 |
 | :---: | :---: | :---: |
-| <img src="docs/screenshots/android-theater.webp" alt="Android 剧场、搜索与分类筛选" width="256"> | <img src="docs/screenshots/android-animation.webp" alt="Android 剧场筛选后的漫剧列表" width="256"> | <img src="docs/screenshots/android-episodes.webp" alt="Android 选集面板，显示分集范围及当前分集" width="256"> |
+| <img src="docs/screenshots/android-theater.webp" alt="Android 剧场的猜你喜欢频道与搜索栏" width="256"> | <img src="docs/screenshots/android-animation.webp" alt="Android 红果漫剧频道的双列推荐列表" width="256"> | <img src="docs/screenshots/android-settings.webp" alt="Android 布局、语言、主题与导航栏设置" width="256"> |
 
-| 剧目详情 | 界面设置 |
-| :---: | :---: |
-| <img src="docs/screenshots/android-details.webp" alt="Android 剧目详情面板" width="256"> | <img src="docs/screenshots/android-settings.webp" alt="Android 布局、语言、主题和导航栏设置" width="256"> |
+| 竖屏播放 | 清晰度选择 | 分集选择 |
+| :---: | :---: | :---: |
+| <img src="docs/screenshots/android-playback.webp" alt="Android 竖屏播放器的横屏入口、选集和时间轴" width="256"> | <img src="docs/screenshots/android-quality.webp" alt="Android 播放器的五档清晰度和像素尺寸，当前选择 1080P" width="256"> | <img src="docs/screenshots/android-episodes.webp" alt="Android 选集面板的分集范围、续播进度和当前分集" width="256"> |
 
-| Windows 竖屏播放 | 离线下载面板 |
+| Windows 竖屏播放 | 侧边选集 |
 | :---: | :---: |
-| <img src="docs/screenshots/windows-playback.webp" alt="Windows 在全屏播放器中显示竖屏视频、时间轴和当前分辨率" width="480"> | <img src="docs/screenshots/windows-downloads.webp" alt="Windows 播放器中的离线下载面板" width="480"> |
+| <img src="docs/screenshots/windows-playback.webp" alt="Windows 全屏播放竖版短剧，底栏显示 1080P、倍速和时间轴" width="480"> | <img src="docs/screenshots/windows-episodes.webp" alt="Windows 宽屏播放器右侧的选集面板，显示分集范围、片源和续播进度" width="480"> |
 
 ## 功能与片库
 
@@ -28,7 +28,8 @@ Sableen 是独立维护的跨平台短剧与漫剧客户端，支持游客浏览
 | --- | --- |
 | 剧场与搜索 | 首页默认打开「猜你喜欢」。「红果短剧」和「红果漫剧」分别在频道内按观看记录、题材和剧名推荐，三个频道均可刷新。输入剧名或题材即显示本机结果，随后补充在线索引结果。 |
 | 选集与续播 | 按发行顺序接播下一集和下一季。系列结束后从题材或剧名相近的作品中选片，优先播放本轮未看过的作品。选集面板支持切换季度和发行版本。 |
-| 播放控制 | 倍速保存在设备上，换剧和重启后继续生效。临时加载故障会自动重试并恢复进度。支持拖动时间轴、切换清晰度、全屏、小窗及导入弹幕。 |
+| 清晰度 | 点按竖屏右上角或横屏底栏的分辨率，查看本集可用的档位和像素尺寸。切换后保留进度、暂停状态和倍速。原生端红果按需播放默认使用最高档，后续分集沿用本次选择，缺档时优先选较低档。 |
+| 播放控制 | 倍速保存在设备上，换剧和重启后继续生效。临时加载故障会自动重试并恢复进度。支持拖动时间轴、调整画面比例、全屏、小窗及导入弹幕。 |
 | 本机记录 | 保留最多 512 条分集观看记录和最近 10 条搜索。观看进度按作品、版本和分集保存。 |
 | 离线下载 | 从下载面板显式发起。原生客户端支持暂停、续传、镜像重试及八路 HTTP Range 下载。文件通过字节数和 SHA-256 校验后可从下载页打开。 |
 
@@ -56,7 +57,7 @@ Sableen 是独立维护的跨平台短剧与漫剧客户端，支持游客浏览
 
 剧场、选集和播放器共用 Material 3 Expressive 的配色、形状和动效。连续播放时底栏自动收起，暂停或点按画面可唤出操作。竖屏将选集和时间轴放在底部，宽窗口使用居中控制卡片。横版视频保留原始比例，手机竖屏时可从画面下方进入横屏。系统报告折叠铰链时，播放器和选集面板避开铰链区域。
 
-播放控件和切集手势使用弹簧过渡。海报在剧场与播放器之间沿弧线衔接，切集时复用已挂载的视频表面。界面遵循系统减少动态效果设置，Android 支持预测式返回。[布局与渲染实现](docs/development.md#搜索与播放布局)
+播放控件和切集手势使用弹簧过渡。海报在剧场与播放器之间沿弧线衔接，常规切集和切档复用视频表面。界面遵循系统减少动态效果设置，Android 支持预测式返回。[布局与渲染实现](docs/development.md#搜索与播放布局) · [Android 真机测量](docs/development.md#android-真机测量)
 
 ## 安装
 
@@ -76,7 +77,7 @@ Sableen 是独立维护的跨平台短剧与漫剧客户端，支持游客浏览
 
 原生播放器使用片方 HLS、已核验媒体文件及片方 Clear Key 许可端点。播放加密 MP4 时，临时密钥保存在内存中，切集或退出后撤销本机播放会话。剧单只有红果页面或预览片段时，原生客户端可用匿名设备接口补全分集，按需解析片源并派生内容密钥；解密和 MP4 容器重写都在本地代理内完成。[片方授权播放](docs/development.md#原生-cenc) · [红果按需播放](docs/development.md#红果-app-按需播放)
 
-Web 在线播放要求当前页面由 Sableen 的 Service Worker 控制。媒体请求保留 Range，使用匿名 CORS 和 `no-store`。显式下载的副本保存于站点 Cache Storage，再通过本地 Blob 播放。清除站点数据会移除副本。已下载的原生加密媒体仍需联网取得临时许可证。[Web 部署](docs/development.md#web-部署)
+Web 在线播放由 Sableen 的 Service Worker 管理，媒体请求不携带凭据，使用 `no-store`。正片支持按字节范围读取，红果公开预览可由浏览器直接播放。显式下载的副本保存于站点 Cache Storage，再通过本地 Blob 播放。清除站点数据会移除副本。已下载的原生加密媒体仍需联网取得临时许可证。[Web 部署](docs/development.md#web-部署)
 
 ## 开发与发布
 

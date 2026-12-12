@@ -20,6 +20,7 @@ import 'player_open.dart';
 import 'player_sheet.dart';
 import 'playback_chrome.dart';
 import 'playback_shortcuts.dart';
+import 'playback_source.dart';
 import 'playback_stall.dart';
 import 'playback_window.dart';
 import 'preferences.dart';
@@ -64,7 +65,8 @@ class Theater extends StatefulWidget {
   final int initial;
   final Episode? initialFile;
   final bool preferOffline;
-  final Future<String?> Function(Episode, String?) openCenc;
+  final Future<PlaybackSource?> Function(Episode, String?, PlaybackRequest)
+  openCenc;
   final ImageProvider? poster;
   final bool allowSmallWindow;
   final Preferences? preferences;
@@ -73,9 +75,9 @@ class Theater extends StatefulWidget {
 }
 
 class _TheaterState extends State<Theater> with WidgetsBindingObserver {
-  late final Player player;
-  late final VideoController video;
-  late final Widget videoSurface;
+  late Player player;
+  late Widget videoSurface;
+  late bool directOutput;
   final subscriptions = <StreamSubscription<dynamic>>[];
   final elapsed = Stopwatch();
   final timeline = ValueNotifier(0);
@@ -117,7 +119,9 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
   double requested = 0;
   int? pendingStart;
   String? localSource;
-  String? cencSource;
+  PlaybackSource? cencSource;
+  int preferredShortEdge = 0;
+  bool switchingQuality = false;
   int openRevision = 0;
   late Episode episode;
   @override
@@ -149,6 +153,15 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
     drama = widget.drama;
     episode = widget.initialFile ?? drama.episodes[index];
     playedInSession.add(drama.id);
+    // MediaCodec can render these muxed streams straight into the Flutter
+    // surface. Leave arbitrary files and HLS on the general-purpose GPU path.
+    directOutput =
+        androidVideo && (_androidEmulator || episode.needsHongguoAppStream);
+    _createPlayer();
+    unawaited(_open(index, file: episode));
+  }
+
+  void _createPlayer() {
     player = Player(
       configuration: PlayerConfiguration(
         bufferSize: playbackDemuxAheadBytes,
@@ -163,12 +176,12 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
         ],
       ),
     );
-    video = VideoController(
+    final video = VideoController(
       player,
       configuration: VideoControllerConfiguration(
         enableHardwareAcceleration: _acceleratedTexture,
-        vo: _androidEmulator ? 'mediacodec_embed' : null,
-        hwdec: _androidEmulator ? 'mediacodec' : null,
+        vo: directOutput ? 'mediacodec_embed' : null,
+        hwdec: directOutput ? 'mediacodec' : null,
       ),
     );
     // Keep the texture subtree mounted when geometry, metadata or controls change.
@@ -183,6 +196,7 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
                     ),
             )
           : Video(
+              key: ObjectKey(video),
               controller: video,
               controls: null,
               pauseUponEnteringBackgroundMode: false,
@@ -222,6 +236,7 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
       }),
       player.stream.rate.listen((_) {
         _resetEvidence();
+        _cadence();
         _update();
       }),
       player.stream.completed.listen((done) {
@@ -265,7 +280,6 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
         }
       }),
     ]);
-    unawaited(_open(index, file: episode));
   }
 
   void _update() {
@@ -329,6 +343,16 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
         stall.suspend();
         return;
       }
+      // Audio may keep the clock moving after a codec rejects the video.
+      if (directOutput &&
+          !_androidEmulator &&
+          (player.state.width ?? 0) <= 0 &&
+          !player.state.buffering &&
+          player.state.position > Duration.zero &&
+          elapsed.elapsed >= const Duration(seconds: 3)) {
+        _recover();
+        return;
+      }
       final action = stall.observe(
         elapsed.elapsed,
         player.state.position,
@@ -389,7 +413,10 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
 
   void _reveal() {
     if (closed) return;
-    if (!showControls) setState(() => showControls = true);
+    if (!showControls) {
+      if (!seeking && dragging == null) timeline.value = previous;
+      setState(() => showControls = true);
+    }
     _scheduleControls(interacted: true);
   }
 
@@ -546,12 +573,16 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
     Drama? series,
     Episode? file,
     int? resumeMs,
+    PlaybackSource? replacement,
     bool play = true,
     bool recovering = false,
     bool automatic = false,
   }) async {
     if (closed) return;
     final revision = ++openRevision;
+    switchingQuality = false;
+    final outputFailed = recovering && mediaOpened;
+    double? replacedPlayerRate;
     retryTimer?.cancel();
     retryPosition = null;
     hideControls?.cancel();
@@ -592,18 +623,37 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
     try {
       final old = localSource;
       final oldCenc = cencSource;
-      cencSource = null;
+      cencSource = replacement;
       localSource = null;
       try {
         await Future.wait([
-          if (oldCenc != null) closeCencPlayback(url: oldCenc),
+          if (oldCenc != null) closeCencPlayback(url: oldCenc.url),
           if (player.state.playlist.medias.isNotEmpty) player.stop(),
         ]);
       } finally {
         releaseOfflinePath(old);
       }
       if (!current()) return;
-      final local = widget.preferOffline ? await offlinePath(episode) : null;
+      if (directOutput &&
+          !_androidEmulator &&
+          (outputFailed || !episode.needsHongguoAppStream)) {
+        // VideoController binds its output driver to the lifetime of its
+        // surface. Switch to the general path for other formats or recovery.
+        final oldPlayer = player;
+        replacedPlayerRate = oldPlayer.state.rate;
+        for (final subscription in subscriptions) {
+          unawaited(subscription.cancel());
+        }
+        subscriptions.clear();
+        directOutput = false;
+        _createPlayer();
+        _update();
+        await oldPlayer.dispose();
+        if (!current()) return;
+      }
+      final local = replacement == null && widget.preferOffline
+          ? await offlinePath(episode)
+          : null;
       if (!current()) {
         releaseOfflinePath(local);
         return;
@@ -624,9 +674,17 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
       watched = prior?.watchedMs ?? 0;
       watchedSinceSave = false;
       timeline.value = previous;
-      final cenc = await widget.openCenc(episode, local);
+      final cenc =
+          replacement ??
+          await widget.openCenc(
+            episode,
+            local,
+            PlaybackRequest(current, shortEdge: preferredShortEdge),
+          );
       if (!current()) {
-        if (cenc != null) await closeCencPlayback(url: cenc);
+        if (cenc != null && replacement == null) {
+          await closeCencPlayback(url: cenc.url);
+        }
         return;
       }
       cencSource = cenc;
@@ -642,7 +700,7 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
         );
       }
       if (!current()) return;
-      final source = cenc ?? local ?? ready ?? await playbackUrl(episode);
+      final source = cenc?.url ?? local ?? ready ?? await playbackUrl(episode);
       if (!current()) return;
       final http =
           source.startsWith('https://') || source.startsWith('http://');
@@ -661,8 +719,9 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
         play: play && !background,
       ).timeout(const Duration(seconds: 30));
       if (!current()) return;
-      final rate = widget.preferences?.playbackRate;
-      if (rate != null) await player.setRate(rate);
+      // A reused player retains its rate, including changes made during lookup.
+      final rate = widget.preferences?.playbackRate ?? replacedPlayerRate;
+      if (rate != null && rate != player.state.rate) await player.setRate(rate);
       if (!current()) return;
       mediaOpened = true;
       if (!closed && background) await player.pause();
@@ -675,7 +734,7 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
       localSource = null;
       try {
         await Future.wait([
-          if (cenc != null) closeCencPlayback(url: cenc),
+          if (cenc != null) closeCencPlayback(url: cenc.url),
           player.stop(),
         ]);
       } catch (_) {
@@ -909,6 +968,7 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
     }
     if (failed) {
       if (!retryPending ||
+          directOutput && (player.state.width ?? 0) <= 0 ||
           !player.state.playing ||
           player.state.buffering ||
           ms <= previous) {
@@ -939,9 +999,11 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
     hasBaseline = advancing;
     previous = ms;
     lastTick = now;
-    if (dragging == null &&
-        (timeline.value - ms).abs() >=
-            (danmaku.enabled && danmaku.cues.isNotEmpty ? 50 : 250)) {
+    final comments = danmaku.enabled && danmaku.cues.isNotEmpty;
+    if ((showControls || comments) &&
+        !smallWindow &&
+        dragging == null &&
+        (timeline.value - ms).abs() >= (comments ? 125 : 250)) {
       timeline.value = ms;
     }
     if (advancing) _prefetchFollowing(ms, duration);
@@ -1009,7 +1071,7 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
             background ||
             !player.state.playing
         ? 0.0
-        : fps;
+        : fps * player.state.rate;
     if (next == requested) return;
     requested = next;
     unawaited(displayChannel.invokeMethod<void>('cadence', next));
@@ -1086,7 +1148,7 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
     }
     timeline.dispose();
     final source = localSource;
-    final url = cencSource;
+    final url = cencSource?.url;
     localSource = null;
     cencSource = null;
     unawaited(_disposePlayback(source, url));
@@ -1166,6 +1228,9 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
               final clock = Text(
                 '${playbackClock(value.round())} / ${playbackClock(duration)}',
                 style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                  color: portrait && !MediaQuery.highContrastOf(context)
+                      ? Colors.white
+                      : null,
                   fontFeatures: const [FontFeature.tabularFigures()],
                 ),
               );
@@ -1204,9 +1269,14 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
     final alignment = letterboxed
         ? portraitWideVideoAlignment
         : Alignment.center;
-    final quality = videoQualitySize(width, height);
+    final quality = videoQualityLabel(width, height);
     final canSelectQuality =
-        quality != null || episode.encodings?.isNotEmpty == true;
+        quality != null ||
+        cencSource?.qualities.isNotEmpty == true ||
+        episode.encodings?.isNotEmpty == true;
+    final qualityAction = _canSelectQuality
+        ? () => _selectQuality(rotate)
+        : null;
     final count = drama.episodeCount;
     final episodeLabel = count == null
         ? episode.title
@@ -1267,7 +1337,20 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
                   ),
                 if (!smallWindow) ...[
                   if (danmaku.enabled && danmaku.cues.isNotEmpty)
-                    DanmakuOverlay(position: timeline, settings: danmaku),
+                    DanmakuOverlay(
+                      position: timeline,
+                      settings: danmaku,
+                      rate:
+                          playing &&
+                              !opening &&
+                              !seeking &&
+                              !failed &&
+                              !background &&
+                              !player.state.buffering &&
+                              !TheaterMotion.reduced(context)
+                          ? player.state.rate
+                          : 0,
+                    ),
                   GestureDetector(
                     behavior: HitTestBehavior.opaque,
                     excludeFromSemantics: true,
@@ -1355,6 +1438,32 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
                         : null,
                     title: drama.title,
                     episode: episodeLabel,
+                    quickSetting: portrait && canSelectQuality
+                        ? TextButton.icon(
+                            key: const ValueKey('playback-quality'),
+                            style: TextButton.styleFrom(
+                              minimumSize: const Size(48, 48),
+                              foregroundColor: Colors.white,
+                              backgroundColor: Colors.black54,
+                              disabledForegroundColor: Colors.white70,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                              ),
+                            ),
+                            onPressed: qualityAction,
+                            icon:
+                                switchingQuality &&
+                                    !TheaterMotion.reduced(context)
+                                ? const SizedBox.square(
+                                    dimension: 16,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                    ),
+                                  )
+                                : const Icon(Icons.tune_rounded, size: 18),
+                            label: Text(quality ?? context.zh('清晰度', '畫質')),
+                          )
+                        : null,
                     transport: controls,
                     onPickEpisode: _canChangeEpisode
                         ? () => _selectEpisode(rotate)
@@ -1433,7 +1542,7 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
                                     ? context.zh('清晰度', '畫質')
                                     : '${context.zh('清晰度', '畫質')} · $quality',
                                 icon: Icons.tune_rounded,
-                                enabled: !opening && !seeking,
+                                enabled: _canSelectQuality,
                               ),
                             PlaybackMenuAction(
                               value: 'fullscreen',
@@ -1514,11 +1623,10 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
                       ),
                       if (canSelectQuality)
                         TextButton.icon(
+                          key: const ValueKey('playback-quality'),
                           icon: const Icon(Icons.tune_rounded, size: 18),
                           label: Text(quality ?? context.zh('清晰度', '畫質')),
-                          onPressed: opening || seeking
-                              ? null
-                              : () => _selectQuality(rotate),
+                          onPressed: qualityAction,
                         ),
                     ],
                   ),
@@ -1541,29 +1649,78 @@ class _TheaterState extends State<Theater> with WidgetsBindingObserver {
     );
   }
 
+  bool get _canSelectQuality =>
+      _canChangeEpisode &&
+      mediaOpened &&
+      !completed &&
+      !failed &&
+      !switchingQuality;
+
   Future<void> _selectQuality(bool rotated) async {
-    if (opening || seeking || closed) return;
+    if (!_canSelectQuality) return;
     final revision = openRevision;
     bool isCurrent() =>
-        !closed && !opening && !seeking && openRevision == revision;
-    await showVideoQuality(
+        !closed &&
+        !opening &&
+        !seeking &&
+        !background &&
+        !completed &&
+        !failed &&
+        openRevision == revision;
+    final choice = await showVideoQuality(
       context: context,
       player: player,
       episode: episode,
+      source: cencSource,
       rotated: rotated,
-      isCurrent: isCurrent,
-      selectFile: (file) {
-        final source = drama.episodes[index];
-        unawaited(
-          _open(
-            index,
-            file: source.withEncoding(file),
-            resumeMs: player.state.position.inMilliseconds,
-            play: player.state.playing,
-          ),
-        );
-      },
     );
+    if (choice == null || choice.selected || !isCurrent()) return;
+    selectionFeedback();
+    _reveal();
+    setState(() => switchingQuality = true);
+    try {
+      if (choice.track case final track?) {
+        if (player.state.tracks.video.contains(track)) {
+          await player.setVideoTrack(track);
+        }
+        return;
+      }
+      PlaybackSource? replacement;
+      if (choice.file == null) {
+        // Keep the current decoder running during lookup. Only hand ownership
+        // to _open after the new stream is ready and still wanted.
+        replacement = await widget.openCenc(
+          episode,
+          null,
+          PlaybackRequest(isCurrent, shortEdge: choice.shortEdge, exact: true),
+        );
+        if (replacement == null) throw StateError('Missing selected stream');
+        if (!isCurrent() || dragging != null || choosingEpisode) {
+          await closeCencPlayback(url: replacement.url);
+          return;
+        }
+        preferredShortEdge = choice.shortEdge;
+      }
+      await _open(
+        index,
+        file: choice.file == null
+            ? episode
+            : drama.episodes[index].withEncoding(choice.file!),
+        replacement: replacement,
+        resumeMs: player.state.position.inMilliseconds,
+        play: !pausedByUser && player.state.playing,
+      );
+    } catch (_) {
+      if (mounted && isCurrent()) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(context.zh('分辨率切换失败', '解析度切換失敗'))),
+        );
+      }
+    } finally {
+      if (!closed && revision == openRevision) {
+        setState(() => switchingQuality = false);
+      }
+    }
   }
 
   Future<void> _selectEpisode(

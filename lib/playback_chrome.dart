@@ -110,6 +110,7 @@ class PlaybackChrome extends StatefulWidget {
     required this.transport,
     required this.onPickEpisode,
     this.portrait = false,
+    this.quickSetting,
     this.onWatchLandscape,
     this.videoAspectRatio,
   });
@@ -123,6 +124,7 @@ class PlaybackChrome extends StatefulWidget {
   final Widget transport;
   final VoidCallback? onPickEpisode;
   final bool portrait;
+  final Widget? quickSetting;
   final VoidCallback? onWatchLandscape;
   final double? videoAspectRatio;
 
@@ -178,6 +180,7 @@ class _PlaybackChromeState extends State<PlaybackChrome>
     final colors = theme.colorScheme;
     final highContrast = MediaQuery.highContrastOf(context);
     final portrait = widget.portrait;
+    final onPicture = portrait && !highContrast;
     final metadata = Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -195,7 +198,11 @@ class _PlaybackChromeState extends State<PlaybackChrome>
                   (portrait
                           ? theme.textTheme.titleLarge
                           : theme.textTheme.titleMedium)
-                      ?.copyWith(fontWeight: FontWeight.w700, height: 1.2),
+                      ?.copyWith(
+                        fontWeight: FontWeight.w700,
+                        height: 1.2,
+                        color: onPicture ? Colors.white : colors.onSurface,
+                      ),
             ),
           ),
         ),
@@ -205,7 +212,9 @@ class _PlaybackChromeState extends State<PlaybackChrome>
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
           style: theme.textTheme.bodySmall?.copyWith(
-            color: colors.onSurfaceVariant,
+            color: onPicture
+                ? Colors.white.withValues(alpha: .9)
+                : colors.onSurfaceVariant,
           ),
         ),
       ],
@@ -284,10 +293,9 @@ class _PlaybackChromeState extends State<PlaybackChrome>
 
     return AnimatedBuilder(
       animation: _progress,
-      builder: (_, child) => Offstage(
-        offstage: !widget.visible && !_progress.isAnimating,
-        child: child,
-      ),
+      builder: (_, child) => !widget.visible && !_progress.isAnimating
+          ? const SizedBox.shrink()
+          : child!,
       child: IgnorePointer(
         ignoring: !widget.visible,
         child: ExcludeFocus(
@@ -353,6 +361,11 @@ class _PlaybackChromeState extends State<PlaybackChrome>
                           id: _PlaybackSlot.back,
                           child: _move(widget.back, -8),
                         ),
+                        if (widget.quickSetting case final setting?)
+                          LayoutId(
+                            id: _PlaybackSlot.quick,
+                            child: _move(setting, -8),
+                          ),
                         if (sideActions && widget.actions.isNotEmpty)
                           LayoutId(
                             id: _PlaybackSlot.actions,
@@ -409,7 +422,7 @@ class _PlaybackChromeState extends State<PlaybackChrome>
   }
 }
 
-enum _PlaybackSlot { back, controls, actions, landscape }
+enum _PlaybackSlot { back, quick, controls, actions, landscape }
 
 class _PlaybackLayout extends MultiChildLayoutDelegate {
   _PlaybackLayout({
@@ -426,7 +439,25 @@ class _PlaybackLayout extends MultiChildLayoutDelegate {
   void performLayout(Size size) {
     final back = layoutChild(_PlaybackSlot.back, BoxConstraints.loose(size));
     const gap = 8.0;
-    final minTop = (back.height + gap).clamp(0.0, size.height);
+    var top = back.height;
+    if (hasChild(_PlaybackSlot.quick)) {
+      final quick = layoutChild(
+        _PlaybackSlot.quick,
+        BoxConstraints(
+          maxWidth: (size.width - back.width - gap).clamp(0.0, size.width),
+          maxHeight: size.height,
+        ),
+      );
+      if (quick.height > top) top = quick.height;
+      positionChild(
+        _PlaybackSlot.quick,
+        Offset(
+          textDirection == TextDirection.ltr ? size.width - quick.width : 0,
+          0,
+        ),
+      );
+    }
+    final minTop = (top + gap).clamp(0.0, size.height);
     final controls = layoutChild(
       _PlaybackSlot.controls,
       BoxConstraints.tightFor(

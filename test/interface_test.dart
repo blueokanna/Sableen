@@ -9,6 +9,7 @@ import 'package:sableen/danmaku.dart';
 import 'package:sableen/design.dart';
 import 'package:sableen/drama_shelf.dart';
 import 'package:sableen/home.dart';
+import 'package:sableen/hongguo_session.dart';
 import 'package:sableen/library.dart';
 import 'package:sableen/playback_shortcuts.dart';
 import 'package:sableen/playback_window.dart';
@@ -36,6 +37,11 @@ class _Disk extends Fake implements SharedPreferencesAsync {
 
   @override
   Future<String?> getString(String key) async => values[key];
+
+  @override
+  Future<void> remove(String key) async {
+    values.remove(key);
+  }
 
   @override
   Future<void> setStringList(String key, List<String> value) async {
@@ -302,6 +308,172 @@ void main() {
     expect(results.first.title, '我只想当纨绔，却成一代权臣');
     expect(library.byId['7692348059732151321']?.episodeCount, 488);
   });
+
+  test('Concurrent guest requests share initialization and ignore obsolete profiles', () async {
+    final disk = _Disk();
+    final session = HongguoSession(disk);
+    final first = Completer<String>();
+    final observed = <String>[];
+    Future<String> send(Future<String> reply) => session.run<String>((profile) {
+      observed.add(profile);
+      return reply;
+    }, (value) => value);
+    final initial = send(first.future);
+    final following = send(Future.value('profile A'));
+    first.complete('profile A');
+    await Future.wait([initial, following]);
+    expect(observed, ['', 'profile A']);
+    final late = Completer<String>();
+    final previous = send(late.future);
+    await send(Future.value('profile B'));
+    late.complete('obsolete');
+    await previous;
+    expect(disk.values.values.single, 'profile B');
+    final stale = Completer<String>();
+    final beforeReset = send(stale.future);
+    await session.reset();
+    stale.complete('discarded');
+    await beforeReset;
+    expect(disk.values, isEmpty);
+    await send(Future.value('profile C'));
+    expect(observed.last, isEmpty);
+  });
+
+  test('A failed first guest request releases concurrent lookups', () async {
+    final disk = _Disk();
+    final session = HongguoSession(disk);
+    final first = Completer<String>();
+    final started = Completer<void>();
+    final failed = session.run<String>((profile) {
+      started.complete();
+      return first.future;
+    }, (value) => value);
+    await started.future;
+    final pending = session.run<String>((profile) async {
+      expect(profile, isEmpty);
+      return 'recovered';
+    }, (value) => value);
+    final failure = expectLater(failed, throwsA(isA<TimeoutException>()));
+    first.completeError(TimeoutException('Offline'));
+    await failure;
+    expect(await pending, 'recovered');
+    expect(disk.values.values.single, 'recovered');
+  });
+
+  test(
+    'Matching in-flight searches share the request and result cache',
+    () async {
+      var requests = 0;
+      final library = Library(
+        _Disk(),
+        appSearch: (query) {
+          requests++;
+          return api.crateApiDiscoveryDecodePublicSearch(json: '{}');
+        },
+      );
+      final results = await Future.wait([
+        library.searchOnline(' 我只想当纨绔 '),
+        library.searchOnline('我只想当纨绔'),
+      ]);
+      expect(results.first.single.id, results.last.single.id);
+      expect(
+        (await library.searchOnline('我只想当纨绔')).single.id,
+        results.last.single.id,
+      );
+      expect(requests, 1);
+    },
+  );
+
+  test(
+    'Search eviction preserves watched titles and refetches incomplete pages',
+    () async {
+      var requests = 0;
+      final library = Library(
+        _Disk(),
+        appSearch: (query) async {
+          requests++;
+          return PublicSearch(
+            query: query,
+            page: 1,
+            total: 100,
+            pages: 1,
+            hasMore: false,
+            titles: [
+              for (var i = 0; i < 100; i++)
+                PublicTitle(
+                  id: '$query-$i',
+                  title: '$query 第$i部',
+                  tags: const [],
+                  cover: null,
+                  description: null,
+                  episodeCount: 5,
+                  guestKeys: const [],
+                  comic: false,
+                ),
+            ],
+          );
+        },
+      );
+      await library.searchOnline('春风');
+      library.history = const [
+        Progress(
+          drama: '春风-0',
+          episode: '1',
+          positionMs: 2000,
+          durationMs: 5000,
+          watchedMs: 2000,
+          updated: 100,
+          completed: false,
+        ),
+      ];
+      for (final query in ['夏雨', '秋日', '冬雪', '暮色']) {
+        await library.searchOnline(query);
+      }
+      expect(library.byId.containsKey('春风-0'), isTrue);
+      expect(library.byId.containsKey('春风-1'), isFalse);
+      expect(library.publishers.containsKey('春风-1'), isFalse);
+      expect(await library.searchOnline('春风'), hasLength(100));
+      expect(requests, 6);
+    },
+  );
+
+  testWidgets(
+    'Timed comments animate only near cues and freeze on pause or reduced motion',
+    (tester) async {
+      final position = ValueNotifier(0);
+      addTearDown(position.dispose);
+      Future<void> show(double rate, {bool reduced = false}) =>
+          tester.pumpWidget(
+            MediaQuery(
+              data: MediaQueryData(disableAnimations: reduced),
+              child: DanmakuOverlay(
+                position: position,
+                rate: rate,
+                settings: const DanmakuSettings(
+                  cues: [DanmakuCue(timeMs: 2000, text: '新一集')],
+                ),
+              ),
+            ),
+          );
+      await show(1.5);
+      expect(tester.hasRunningAnimations, isFalse);
+      position.value = 2100;
+      await tester.pump();
+      expect(tester.hasRunningAnimations, isTrue);
+      await show(0);
+      expect(tester.hasRunningAnimations, isFalse);
+      await show(1.5, reduced: true);
+      expect(tester.hasRunningAnimations, isFalse);
+      await show(1.5);
+      await tester.pump();
+      expect(tester.hasRunningAnimations, isTrue);
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(tester.hasRunningAnimations, isFalse);
+      position.value = 12000;
+      await tester.pump();
+      expect(tester.hasRunningAnimations, isFalse);
+    },
+  );
 
   test('An empty App page falls back to the website index', () async {
     final library = Library(

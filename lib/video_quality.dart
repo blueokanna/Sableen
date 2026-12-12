@@ -1,101 +1,196 @@
+import 'dart:math' as math;
+
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
 
 import 'design.dart';
+import 'episode_media.dart';
+import 'playback_source.dart';
 import 'player_sheet.dart';
 import 'src/rust/api/library.dart';
 
-String? videoQualitySize(int width, int height) =>
-    width > 0 && height > 0 ? '$width×$height' : null;
+String? videoQualityLabel(int width, int height) =>
+    width > 0 && height > 0 ? '${math.min(width, height)}P' : null;
 
-Future<void> showVideoQuality({
+class QualityChoice {
+  const QualityChoice(
+    this.width,
+    this.height, {
+    required this.selected,
+    this.file,
+    this.track,
+  });
+
+  final int width;
+  final int height;
+  final bool selected;
+  final VideoEncoding? file;
+  final VideoTrack? track;
+  int get shortEdge => math.min(width, height);
+  String get size => '$width×$height';
+}
+
+List<QualityChoice> videoQualities({
+  required Episode episode,
+  required PlaybackSource? source,
+  required int width,
+  required int height,
+  required List<VideoTrack> tracks,
+}) {
+  // An app-backed full episode can share its catalog entry with a short
+  // preview. Those preview files must never replace the playing episode.
+  if (source != null &&
+      (episode.needsHongguoAppStream || source.qualities.isNotEmpty)) {
+    return [
+      for (final size in source.qualities)
+        QualityChoice(
+          size.width,
+          size.height,
+          selected: math.min(size.width, size.height) == source.selected,
+        ),
+    ];
+  }
+  final choices = <(int, int), QualityChoice>{};
+  for (final track in tracks) {
+    final w = track.w ?? 0, h = track.h ?? 0;
+    if (track.image == true || track.albumart == true || w <= 0 || h <= 0) {
+      continue;
+    }
+    choices.putIfAbsent(
+      (w, h),
+      () => QualityChoice(
+        w,
+        h,
+        selected: (w, h) == (width, height),
+        track: track,
+      ),
+    );
+  }
+  final multiTrack = choices.length > 1;
+  for (final file in episode.encodings ?? const <VideoEncoding>[]) {
+    final size = (file.width, file.height);
+    if (file.width <= 0 || file.height <= 0 || choices.containsKey(size)) {
+      continue;
+    }
+    choices[size] = QualityChoice(
+      file.width,
+      file.height,
+      selected:
+          !multiTrack &&
+          file.sha256 == episode.sha256 &&
+          !choices.values.any((c) => c.selected),
+      file: file,
+    );
+  }
+  return choices.values.toList()
+    ..sort((a, b) => b.shortEdge.compareTo(a.shortEdge));
+}
+
+Future<QualityChoice?> showVideoQuality({
   required BuildContext context,
   required Player player,
   required Episode episode,
-  required ValueChanged<VideoEncoding> selectFile,
-  required bool Function() isCurrent,
+  required PlaybackSource? source,
   required bool rotated,
 }) async {
   final state = player.state;
   final width = state.width ?? 0, height = state.height ?? 0;
-  final dimensions = videoQualitySize(width, height);
-  final files = episode.encodings ?? const <VideoEncoding>[];
-  if (dimensions == null && files.isEmpty) return;
-  final tracks = <(int, int), VideoTrack>{};
-  if (!kIsWeb) {
-    for (final track in state.tracks.video) {
-      final w = track.w ?? 0, h = track.h ?? 0;
-      if (track.image != true && track.albumart != true && w > 0 && h > 0) {
-        tracks.putIfAbsent((w, h), () => track);
-      }
-    }
-  }
-  final choices =
-      <({String size, bool selected, VideoEncoding? file, VideoTrack? track})>[
-        for (final file in files)
-          (
-            size: '${file.width}×${file.height}',
-            selected: tracks.length > 1 && dimensions != null
-                ? (file.width, file.height) == (width, height)
-                : file.sha256 == episode.sha256,
-            file: file,
-            track: file.sha256 == episode.sha256
-                ? tracks[(file.width, file.height)]
-                : null,
-          ),
-        for (final entry in tracks.entries)
-          if (!files.any((file) => (file.width, file.height) == entry.key))
-            (
-              size: '${entry.key.$1}×${entry.key.$2}',
-              selected: entry.key == (width, height),
-              file: null,
-              track: entry.value,
-            ),
-      ];
-  final current = dimensions ?? choices.first.size;
-  final result = await showPlayerSheet<int>(
+  final choices = videoQualities(
+    episode: episode,
+    source: source,
+    width: width,
+    height: height,
+    tracks: kIsWeb ? const [] : state.tracks.video,
+  );
+  if ((width <= 0 || height <= 0) && choices.isEmpty) return null;
+  final current = width > 0 && height > 0
+      ? '$width×$height'
+      : (choices.where((choice) => choice.selected).firstOrNull ??
+                choices.first)
+            .size;
+  return showPlayerSheet<QualityChoice>(
     context: context,
     rotated: rotated,
-    builder: (ctx) => ListView(
+    maxHeightRatio: .82,
+    builder: (ctx) => QualityPicker(choices: choices, current: current),
+  );
+}
+
+class QualityPicker extends StatelessWidget {
+  const QualityPicker({
+    super.key,
+    required this.choices,
+    required this.current,
+  });
+
+  final List<QualityChoice> choices;
+  final String current;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    return ListView(
       shrinkWrap: true,
+      primary: false,
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
       children: [
         ListTile(
-          title: Text(ctx.zh('清晰度', '畫質')),
+          title: Text(
+            context.zh('清晰度', '畫質'),
+            style: theme.textTheme.titleLarge,
+          ),
           subtitle: Text(
             choices.length < 2
-                ? ctx.zh('当前可用 $current', '目前可用 $current')
-                : ctx.zh('选择播放分辨率', '選擇播放解析度'),
+                ? context.zh('本集仅提供 $current', '本集僅提供 $current')
+                : context.zh('正在播放 $current', '正在播放 $current'),
           ),
         ),
         if (choices.length > 1)
           for (final (i, choice) in choices.indexed)
-            ListTile(
-              title: Text(choice.size),
-              selected: choice.selected,
-              trailing: choice.selected
-                  ? const Icon(Icons.check_rounded)
-                  : null,
-              onTap: () => Navigator.pop(ctx, i),
+            Padding(
+              padding: const EdgeInsets.only(top: 3),
+              child: Material(
+                color: choice.selected
+                    ? colors.secondaryContainer
+                    : colors.surfaceContainerHigh,
+                borderRadius: BorderRadius.vertical(
+                  top: Radius.circular(i == 0 ? 24 : 6),
+                  bottom: Radius.circular(i == choices.length - 1 ? 24 : 6),
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: ListTile(
+                  key: ValueKey('quality-${choice.shortEdge}'),
+                  minTileHeight: 60,
+                  title: Wrap(
+                    spacing: 12,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Text(
+                        '${choice.shortEdge}P',
+                        style: const TextStyle(fontWeight: FontWeight.w700),
+                      ),
+                      Text(
+                        choice.size,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: choice.selected
+                              ? colors.onSecondaryContainer
+                              : colors.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                  selected: choice.selected,
+                  selectedColor: colors.onSecondaryContainer,
+                  trailing: choice.selected
+                      ? const Icon(Icons.check_circle_rounded)
+                      : null,
+                  onTap: () => Navigator.pop(context, choice),
+                ),
+              ),
             ),
       ],
-    ),
-  );
-  if (result == null || !context.mounted || !isCurrent()) return;
-  final choice = choices[result];
-  if (choice.selected) return;
-  if (choice.track case final track?) {
-    if (!player.state.tracks.video.contains(track)) return;
-    try {
-      await player.setVideoTrack(track);
-    } catch (_) {
-      if (context.mounted && isCurrent()) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(context.zh('分辨率切换失败', '解析度切換失敗'))),
-        );
-      }
-    }
-  } else if (choice.file case final file?) {
-    selectFile(file);
+    );
   }
 }

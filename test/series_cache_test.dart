@@ -34,6 +34,52 @@ void main() {
     expect(restored.savedAt, 0);
   });
 
+  test(
+    'Existing v1 cache entries and compact on-demand entries can coexist',
+    () {
+      final cached = decodeSeriesCache(
+        jsonEncode({
+          'version': 1,
+          'series': [
+            {
+              'savedAt': 1765300000,
+              'comic': true,
+              'drama': {
+                'id': '30001',
+                'title': '新篇',
+                'tags': ['奇幻'],
+                'publishedIds': ['40001', '40002'],
+                'episodes': [
+                  {
+                    'id': '40001',
+                    'title': '第1集',
+                    'url': '',
+                    'mirrors': null,
+                    'bytes': null,
+                    'encodings': [],
+                    'durationMs': null,
+                  },
+                  {'id': '40002', 'title': '第2集', 'encodings': []},
+                ],
+              },
+            },
+          ],
+        }),
+      );
+      final restored = decodeSeriesCache(encodeSeriesCache(cached)).single;
+      expect(restored.comic, isTrue);
+      expect(restored.drama.publishedIds, ['40001', '40002']);
+      expect(restored.drama.episodes.map((episode) => episode.id), [
+        '40001',
+        '40002',
+      ]);
+      expect(
+        restored.drama.episodes.map((episode) => episode.url),
+        everyElement(isEmpty),
+      );
+    },
+  );
+
   test('Hydrated series survive an encode/decode round trip', () {
     final hash = List.filled(64, 'a').join();
     final encoding = VideoEncoding(

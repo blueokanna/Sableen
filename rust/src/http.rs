@@ -3,8 +3,8 @@ use courierust::courierust_client::{
 };
 use courierust::courierust_http::{method::Method, response::Response};
 use courierust::courierust_tls::{RootStore, system_roots};
-use std::sync::LazyLock;
-use std::time::Duration;
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
 pub(crate) const MAX_PAGE: usize = 2 << 20;
 
@@ -36,6 +36,7 @@ fn client_with(
         connect_timeout: Some(Duration::from_secs(4)),
         handshake_timeout: Some(Duration::from_secs(5)),
         read_timeout: Some(read_timeout),
+        max_connections_per_host: 3,
         max_redirects: 0,
         max_body,
         user_agent: Some(concat!("Sableen/", env!("CARGO_PKG_VERSION")).into()),
@@ -66,12 +67,56 @@ pub(crate) fn routed_clients_with(
     max_body: usize,
     read_timeout: Duration,
 ) -> impl Iterator<Item = Client> + '_ {
-    route.split(';').map(str::trim).filter_map(move |entry| {
-        let proxy = match entry {
-            "DIRECT" => None,
-            entry => Some(format!("http://{}", entry.strip_prefix("PROXY ")?)),
+    proxies(route).map(move |proxy| client_with(proxy, Vec::new(), max_body, read_timeout))
+}
+
+fn proxies(route: &str) -> impl Iterator<Item = Option<String>> + '_ {
+    route
+        .split(';')
+        .map(str::trim)
+        .filter_map(|entry| match entry {
+            "DIRECT" => Some(None),
+            entry => Some(Some(format!("http://{}", entry.strip_prefix("PROXY ")?))),
+        })
+}
+
+struct ApiClient {
+    proxy: Option<String>,
+    max_body: usize,
+    created: Instant,
+    client: Client,
+}
+
+/// Reuse transports only for the fixed API origin. Each request still resolves
+/// its route and supplies its own headers. Never cache proxy credentials.
+pub(crate) fn api_clients(route: &str, max_body: usize) -> impl Iterator<Item = Client> + '_ {
+    static CLIENTS: Mutex<Vec<ApiClient>> = Mutex::new(Vec::new());
+    proxies(route).map(move |proxy| {
+        let build = || client_with(proxy.clone(), Vec::new(), max_body, Duration::from_secs(12));
+        if proxy.as_deref().is_some_and(|p| p.contains('@')) {
+            return build();
+        }
+        let Ok(mut slots) = CLIENTS.lock() else {
+            return build();
         };
-        Some(client_with(proxy, Vec::new(), max_body, read_timeout))
+        slots.retain(|slot| slot.created.elapsed() < Duration::from_secs(30));
+        if let Some(slot) = slots
+            .iter()
+            .find(|s| s.proxy == proxy && s.max_body == max_body)
+        {
+            return slot.client.clone();
+        }
+        if slots.len() >= 4 {
+            slots.remove(0);
+        }
+        let client = build();
+        slots.push(ApiClient {
+            proxy,
+            max_body,
+            created: Instant::now(),
+            client: client.clone(),
+        });
+        client
     })
 }
 

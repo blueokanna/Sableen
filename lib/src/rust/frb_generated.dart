@@ -184,6 +184,7 @@ abstract class RustLibApi extends BaseApi {
     required String profileJson,
     required String episodeId,
     required String proxyRoute,
+    required int preferredShortEdge,
   });
 
   Future<HongguoSearch> crateApiHongguoSearchHongguo({
@@ -932,6 +933,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required String profileJson,
     required String episodeId,
     required String proxyRoute,
+    required int preferredShortEdge,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -940,6 +942,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_String(profileJson, serializer);
           sse_encode_String(episodeId, serializer);
           sse_encode_String(proxyRoute, serializer);
+          sse_encode_u_32(preferredShortEdge, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -952,7 +955,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: sse_decode_String,
         ),
         constMeta: kCrateApiHongguoResolveHongguoPlaybackConstMeta,
-        argValues: [profileJson, episodeId, proxyRoute],
+        argValues: [profileJson, episodeId, proxyRoute, preferredShortEdge],
         apiImpl: this,
       ),
     );
@@ -961,7 +964,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TaskConstMeta get kCrateApiHongguoResolveHongguoPlaybackConstMeta =>
       const TaskConstMeta(
         debugName: "resolve_hongguo_playback",
-        argNames: ["profileJson", "episodeId", "proxyRoute"],
+        argNames: [
+          "profileJson",
+          "episodeId",
+          "proxyRoute",
+          "preferredShortEdge",
+        ],
       );
 
   @override
@@ -1232,8 +1240,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   HongguoPlayback dco_decode_hongguo_playback(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 6)
-      throw Exception('unexpected arr length: expect 6 but see ${arr.length}');
+    if (arr.length != 8)
+      throw Exception('unexpected arr length: expect 8 but see ${arr.length}');
     return HongguoPlayback(
       token: dco_decode_String(arr[0]),
       profileJson: dco_decode_String(arr[1]),
@@ -1241,6 +1249,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       bytes: dco_decode_u_32(arr[3]),
       durationMs: dco_decode_u_32(arr[4]),
       encrypted: dco_decode_bool(arr[5]),
+      qualities: dco_decode_list_hongguo_quality(arr[6]),
+      selected: dco_decode_u_32(arr[7]),
+    );
+  }
+
+  @protected
+  HongguoQuality dco_decode_hongguo_quality(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 2)
+      throw Exception('unexpected arr length: expect 2 but see ${arr.length}');
+    return HongguoQuality(
+      width: dco_decode_u_32(arr[0]),
+      height: dco_decode_u_32(arr[1]),
     );
   }
 
@@ -1311,6 +1333,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   List<HongguoEpisode> dco_decode_list_hongguo_episode(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return (raw as List<dynamic>).map(dco_decode_hongguo_episode).toList();
+  }
+
+  @protected
+  List<HongguoQuality> dco_decode_list_hongguo_quality(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>).map(dco_decode_hongguo_quality).toList();
   }
 
   @protected
@@ -1604,6 +1632,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_bytes = sse_decode_u_32(deserializer);
     var var_durationMs = sse_decode_u_32(deserializer);
     var var_encrypted = sse_decode_bool(deserializer);
+    var var_qualities = sse_decode_list_hongguo_quality(deserializer);
+    var var_selected = sse_decode_u_32(deserializer);
     return HongguoPlayback(
       token: var_token,
       profileJson: var_profileJson,
@@ -1611,7 +1641,17 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       bytes: var_bytes,
       durationMs: var_durationMs,
       encrypted: var_encrypted,
+      qualities: var_qualities,
+      selected: var_selected,
     );
+  }
+
+  @protected
+  HongguoQuality sse_decode_hongguo_quality(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_width = sse_decode_u_32(deserializer);
+    var var_height = sse_decode_u_32(deserializer);
+    return HongguoQuality(width: var_width, height: var_height);
   }
 
   @protected
@@ -1718,6 +1758,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var ans_ = <HongguoEpisode>[];
     for (var idx_ = 0; idx_ < len_; ++idx_) {
       ans_.add(sse_decode_hongguo_episode(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
+  List<HongguoQuality> sse_decode_list_hongguo_quality(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <HongguoQuality>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_hongguo_quality(deserializer));
     }
     return ans_;
   }
@@ -2046,6 +2100,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_u_32(self.bytes, serializer);
     sse_encode_u_32(self.durationMs, serializer);
     sse_encode_bool(self.encrypted, serializer);
+    sse_encode_list_hongguo_quality(self.qualities, serializer);
+    sse_encode_u_32(self.selected, serializer);
+  }
+
+  @protected
+  void sse_encode_hongguo_quality(
+    HongguoQuality self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_u_32(self.width, serializer);
+    sse_encode_u_32(self.height, serializer);
   }
 
   @protected
@@ -2131,6 +2197,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_i_32(self.length, serializer);
     for (final item in self) {
       sse_encode_hongguo_episode(item, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_list_hongguo_quality(
+    List<HongguoQuality> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_hongguo_quality(item, serializer);
     }
   }
 

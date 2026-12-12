@@ -23,10 +23,12 @@ Future<HongguoPlayback> resolveHongguoPlayback({
   required String profileJson,
   required String episodeId,
   required String proxyRoute,
+  required int preferredShortEdge,
 }) => RustLib.instance.api.crateApiHongguoResolveHongguoPlayback(
   profileJson: profileJson,
   episodeId: episodeId,
   proxyRoute: proxyRoute,
+  preferredShortEdge: preferredShortEdge,
 );
 
 /// Fetches the complete episode list for a Hongguo series through the
@@ -98,6 +100,8 @@ class HongguoPlayback {
   final int bytes;
   final int durationMs;
   final bool encrypted;
+  final List<HongguoQuality> qualities;
+  final int selected;
 
   const HongguoPlayback({
     required this.token,
@@ -106,6 +110,8 @@ class HongguoPlayback {
     required this.bytes,
     required this.durationMs,
     required this.encrypted,
+    required this.qualities,
+    required this.selected,
   });
 
   @override
@@ -115,7 +121,9 @@ class HongguoPlayback {
       streamUrl.hashCode ^
       bytes.hashCode ^
       durationMs.hashCode ^
-      encrypted.hashCode;
+      encrypted.hashCode ^
+      qualities.hashCode ^
+      selected.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -127,11 +135,32 @@ class HongguoPlayback {
           streamUrl == other.streamUrl &&
           bytes == other.bytes &&
           durationMs == other.durationMs &&
-          encrypted == other.encrypted;
+          encrypted == other.encrypted &&
+          qualities == other.qualities &&
+          selected == other.selected;
 }
 
-/// One page of App keyword search. `results_json` uses the same shape as the
-/// public website result, so Flutter ranking and catalog adoption stay shared.
+class HongguoQuality {
+  final int width;
+  final int height;
+
+  const HongguoQuality({required this.width, required this.height});
+
+  @override
+  int get hashCode => width.hashCode ^ height.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is HongguoQuality &&
+          runtimeType == other.runtimeType &&
+          width == other.width &&
+          height == other.height;
+}
+
+/// App keyword search, merged from up to three cursor pages. `results_json`
+/// uses the same shape as the public website result, so Flutter ranking and
+/// catalog adoption stay shared.
 class HongguoSearch {
   final String profileJson;
   final String resultsJson;

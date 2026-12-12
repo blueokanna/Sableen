@@ -55,6 +55,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   HongguoPlayback dco_decode_hongguo_playback(dynamic raw);
 
   @protected
+  HongguoQuality dco_decode_hongguo_quality(dynamic raw);
+
+  @protected
   HongguoSearch dco_decode_hongguo_search(dynamic raw);
 
   @protected
@@ -80,6 +83,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<HongguoEpisode> dco_decode_list_hongguo_episode(dynamic raw);
+
+  @protected
+  List<HongguoQuality> dco_decode_list_hongguo_quality(dynamic raw);
 
   @protected
   List<int> dco_decode_list_prim_u_8_loose(dynamic raw);
@@ -169,6 +175,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   HongguoPlayback sse_decode_hongguo_playback(SseDeserializer deserializer);
 
   @protected
+  HongguoQuality sse_decode_hongguo_quality(SseDeserializer deserializer);
+
+  @protected
   HongguoSearch sse_decode_hongguo_search(SseDeserializer deserializer);
 
   @protected
@@ -194,6 +203,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<HongguoEpisode> sse_decode_list_hongguo_episode(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<HongguoQuality> sse_decode_list_hongguo_quality(
     SseDeserializer deserializer,
   );
 
@@ -299,6 +313,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_hongguo_quality(
+    HongguoQuality self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_hongguo_search(HongguoSearch self, SseSerializer serializer);
 
   @protected
@@ -331,6 +351,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_hongguo_episode(
     List<HongguoEpisode> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_hongguo_quality(
+    List<HongguoQuality> self,
     SseSerializer serializer,
   );
 

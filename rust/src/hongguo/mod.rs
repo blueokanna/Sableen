@@ -136,7 +136,11 @@ mod tests {
     fn live_anonymous_playback_decodes() {
         let id = std::env::var("SABLEEN_HONGGUO_LIVE_EPISODE")
             .expect("set SABLEEN_HONGGUO_LIVE_EPISODE to run the live test");
-        let prepared = api::prepare("", &id, "DIRECT").expect("anonymous playback");
+        let prepared = api::prepare("", &id, "DIRECT", 0).expect("anonymous playback");
+        println!(
+            "available={:?} selected={}",
+            prepared.qualities, prepared.selected
+        );
         assert!(prepared.stream_url.starts_with("https://"));
         assert!(prepared.size > 0);
         assert!(prepared.encrypted);
@@ -181,7 +185,7 @@ mod tests {
 
         let id = std::env::var("SABLEEN_HONGGUO_LIVE_EPISODE")
             .expect("set SABLEEN_HONGGUO_LIVE_EPISODE to run the live test");
-        let prepared = api::prepare("", &id, "DIRECT").expect("anonymous playback");
+        let prepared = api::prepare("", &id, "DIRECT", 0).expect("anonymous playback");
         assert!(prepared.encrypted, "expected an encrypted episode");
         let url = api::start(&prepared.token, "DIRECT").expect("CENC proxy");
         let client = courierust::courierust_client::Client::with_config(
@@ -301,7 +305,7 @@ mod tests {
         );
         let parsed = playback::parse(raw.as_bytes(), "12345").unwrap();
         assert_eq!(parsed.duration_ms, 12500);
-        let best = parsed.best().unwrap();
+        let best = parsed.playable().remove(0);
         assert_eq!(best.url, "https://cdn.example/high.mp4");
         assert!(best.encrypted);
         assert_eq!(best.size, 200);

@@ -26,6 +26,8 @@ python -m unittest discover -s tool/ci -p 'test_*.py'
 flutter build windows --release --no-pub
 ```
 
+`media_kit` 1.2.6 调试版为 Dart 热重启保存原生指针，临时文件名只含进程号。为避免 Windows 复用进程号后读取失效指针，调试版在进程启动和正常退出时清理当前进程号对应的文件。同一进程内的热重启仍可复用该记录。[Windows 启动代码](../windows/runner/main.cpp)
+
 ### Android
 
 准备 JDK 17、Android SDK Platform 36、CMake 3.22.1、项目指定的 NDK 和 Platform Tools。以下命令生成包含 ARM64、ARMv7 和 x86-64 的通用 APK，并将其覆盖安装到 ADB 已授权的设备上。覆盖安装要求设备上现有应用与 APK 使用相同证书。连接多台设备时，通过 ADB 的 `-s` 选择目标设备。构建时若未配置 `android/key.properties`，Gradle 使用本机调试证书签署 Release 模式 APK。[签名配置](../android/app/build.gradle.kts)
@@ -37,6 +39,8 @@ adb devices -l
 adb install -r build/app/outputs/flutter-apk/app-release.apk
 adb shell am start -W -n com.blue.sableen/.MainActivity
 ```
+
+仅构建 ARM64 时，运行 `flutter build apk --release --target-platform android-arm64 --split-per-abi`，输出为 `build/app/outputs/flutter-apk/app-arm64-v8a-release.apk`。Flutter 为分架构包添加版本号偏移。以 `1.0.4+6` 为例，ARM64 包的 `versionCode` 为 2006，通用包为 6。覆盖安装还需确保新包的 `versionCode` 不低于已安装版本。`verify-assets` 直接检查 APK 时要求通用包包含上述三种架构。
 
 ## 首页推荐
 
@@ -56,7 +60,9 @@ flutter test -d windows --dart-define=SABLEEN_VERIFY_LIVE_SEASONS=true '--name=L
 
 搜索优先显示本机匹配项。排序综合标题前缀、连续关键字、词序、题材和简介，并以字符二元组相似度识别轻微错字。输入停顿 260 ms 后，原生客户端用与播放相同的匿名安装请求红果 App 关键词接口；该请求复用 7.2.2.32 签名、只接受 branch-0 摘要，并按搜索游标合并最多 3 页。App 接口失败或返回空页时才使用网页索引，网页接口再失败则保留本机结果；若 App 已成功返回空结果，不再显示网络错误。搜索与榜单共用剧目目录、分集查询和播放入口。[排序实现](../lib/search.dart) · [App 搜索](../rust/src/hongguo/search.rs) · [网页回退](../rust/src/api/discovery.rs)
 
-搜索词和结果按 60 秒缓存，最多 20 条；榜单刷新时清空缓存。App 索引只返回元数据，剧集列表仍在打开剧目时通过匿名分集接口获取。匿名设备资料在搜索和播放之间共用，避免为一次搜索额外注册身份；系统代理解析结果缓存 30 秒。封面必须为公开 HTTPS 地址；受信任图床的 `novel-pic` 对象会去掉签名参数和 HEIC 后缀，转换为 640 宽的 JPEG 变体。
+相同搜索词、同一剧目的分集或演职员查询分别合并在途请求。搜索结果按 ID 缓存 60 秒，最多 20 个词，榜单刷新时清空。仅由搜索引入的剧目通常保留最近 384 条，当前响应、榜单、收藏、观看历史和已加载的分集单独保留。定时刷新只在前台显示推荐频道时执行。封面使用公开 HTTPS 地址，受信任图床的 `novel-pic` 对象转换为 640 像素宽的 JPEG 变体。
+
+搜索、分集和播放共用一份访客安装资料。首次初始化完成后可并行读取，过期响应无法覆盖更新后的资料。系统代理只合并相同 URI 的并发解析。固定 API 域名按代理和响应大小限制复用最多 4 个客户端，复用期为 30 秒，每个客户端每主机最多保留 3 条空闲 HTTP/1.1 连接。带凭据的代理不进入缓存。[访客会话](../lib/hongguo_session.dart) · [网络配置](../rust/src/http.rs)
 
 支持原生分集查询的剧目在首次打开前显示「打开加载分集」。加载反馈留在原卡，响应到达后更新片源覆盖。卡片和选集均显示正片、按需播放和公开预览的状态。
 
@@ -64,24 +70,28 @@ flutter test -d windows --dart-define=SABLEEN_VERIFY_LIVE_SEASONS=true '--name=L
 
 点按画面中央播放或暂停，点按周围区域或按 `C` 显示、隐藏控件。播放时控件闲置 3 秒后收起，缓冲和播放器状态通知不会重新开始计时。暂停、拖动时间轴和打开面板时保留控件，更多菜单与辅助功能操作都提供主动隐藏入口。自动接播保持底栏收起。面板打开期间遇到片尾时，关闭面板后继续接播。[播放状态](../lib/playback.dart) · [播放器控件](../lib/playback_chrome.dart)
 
-Android 12 及以上只在当前刷新率无法整倍匹配视频帧率时请求同分辨率的无缝显示模式，候选刷新率至少为 60 Hz。应用离开前台或暂停播放时撤销请求。最终模式由 Android 决定。[Android 显示模式](../android/app/src/main/kotlin/com/blue/sableen/MainActivity.kt)
+Android 真机以红果按需视频起播时，优先使用 `mediacodec` 硬解和 `mediacodec_embed` 直接输出。若起播后只有声音、无法取得画面尺寸，恢复流程可在原有重试额度内切换到通用 GPU 输出。Android 12 及以上根据帧率与倍速的乘积请求同分辨率的无缝显示模式，候选刷新率至少为 60 Hz。暂停或离开前台时撤销请求。最终模式由 Android 决定。[Android 显示模式](../android/app/src/main/kotlin/com/blue/sableen/MainActivity.kt)
 
 紧凑竖屏把剧名、选集和时间轴放在底部安全区。右侧操作的触控区域为 48 dp，间距 12 dp，可用高度不足时并入底栏。横屏入口跟随画面下缘。主动切换横屏时优先等待系统窗口旋转，系统锁定方向时在播放器内旋转。横向可用宽度至少 840 dp 且高度至少 480 dp 时，选集使用侧面板。系统报告铰链或半开折痕时，视频和面板落在同一块连续显示区域。[视口](../lib/playback_window.dart) · [面板](../lib/player_sheet.dart)
 
 手机端设置的「权限与功能」可打开系统应用权限页。支持画中画的 Android 设备还可单独控制播放器是否显示小窗入口，并在同一页查看和管理系统授权。系统授权状态在返回应用后刷新。[权限设置](../lib/device_access_settings.dart)
 
-切集复用同一个播放器，视频组件持续挂载。libmpv 解复用缓存的前向与回看上限在移动端分别为 12 MiB 和 2 MiB，在桌面分别为 16 MiB 和 4 MiB。磁盘缓存保持关闭。解码帧、纹理和系统播放器资源有各自的开销，进程总内存需单独测量。海报按显示尺寸解码，图像缓存上限为 24 MiB。滚动弹幕最多复用 64 份文字排版，离开弹幕层时释放。 [播放缓存](../lib/player_open.dart) · [弹幕排版](../lib/danmaku.dart)
+常规切集与切档复用播放器和视频组件。libmpv 关闭磁盘缓存，移动端前向与回看缓存分别为 8 MiB 和 1 MiB，桌面端为 16 MiB 和 4 MiB。移动端 Flutter 图片缓存上限为 48 项和 16 MiB，海报按显示宽度和最高 2.5 倍像素密度估算解码尺寸。解码帧、纹理和平台资源另计。弹幕最多复用 64 份文字排版，在有弹幕显示或即将出现时按屏幕刷新节奏插值。插值窗口最长 400 ms，暂停、缓冲和减少动态效果模式下停止滚动。[播放缓存](../lib/player_open.dart) · [弹幕排版](../lib/danmaku.dart)
 
-测量 Android 播放内存时，在同一台设备、同一进程内播放同一组剧集和清晰度。分别在进入前、首帧后、往返切集后和返回剧场后运行 `adb -s SERIAL shell dumpsys meminfo com.blue.sableen`，记录 `TOTAL PSS`、`Native Heap` 和 `Graphics`，并在每个阶段使用相同的等待时间。播放器、CENC 会话及减少动态效果的回归可以单独运行。 [播放集成测试](../integration_test/playback_test.dart) · [布局与手势测试](../test/playback_presentation_test.dart)
+### Android 真机测量
 
-在 API 35 x86‑64 模拟器上，以 720 dp 宽度播放片方 HLS《少夫人来自东北3》前两集，两个版本均解码为 1080 × 1920。下表为同一设备上两份 Release APK 各一次的进程总 PSS，单位为 KiB。每个播放采样点都检查了播放钟推进。
+在 PLK110（Android 17，ARM64）上用 Release APK 播放《宝鼎少年传》1080P。每轮在同一进程内从第 1 集滑到第 2 集，再滑回第 1 集。每次滑动后等待 12 秒，退出播放器后等待 7 秒。下表为 `adb -s SERIAL shell dumpsys meminfo com.blue.sableen` 的 `TOTAL PSS`，单位为 KiB。
 
-| 版本 | 目录 | 第 1 集 | 第 2 集 | 返回第 1 集 | 退出到目录 |
+| 构建 | 首页 | 第 1 集 | 第 2 集 | 返回第 1 集 | 退出播放器 |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| 1.0.2 | 135713 | 155959 | 152033 | 160173 | 153742 |
-| 1.0.3（`66acfb4`） | 150819 | 167419 | 168387 | 168337 | 163937 |
+| 1.0.3（2004） | 190310 | 343881–363445 | 352270 | 356630 | 236533 |
+| 1.0.4（2006，`nextjson` 0.1.5） | 233903 | 263664 | 264006 | 266480 | 238655 |
+| 1.0.4（2006，`nextjson` 0.1.6，1×） | 235582 | 269098 | 269137 | 272985 | 242390 |
+| 1.0.4（2006，`nextjson` 0.1.6，1.5×） | 230079 | 267372 | 268166 | 266207 | 237201 |
 
-这次采样中，1.0.3 播放第 2 集的 PSS 高出约 16 MiB。独立的 CENC 样片测试中，API 35 模拟器的 `hwdec-current` 为 `mediacodec`，Windows 为 `d3d11va-copy`。模拟器数据无法推断手机芯片上的内存或功耗。
+两份 2006 包的 SHA-256 前 16 位分别为 `ae51315e30c1089a`（0.1.5）和 `eaf9722cdf53bc39`（0.1.6）。与 2004 相比，0.1.6 包在 1× 下两次切集后的 PSS 分别低 81.2 和 81.7 MiB，退出后高 5.7 MiB。不同轮次的续播位置、首页与首集采样时刻有差异。另一次冷启动中，0.1.6 包的首页 PSS 在第 7、15、30 秒分别为 227373、197546、196667 KiB，`.apk mmap` 从 71413 降至 38045 KiB。首页比较需固定冷启动后的等待时间。
+
+用 `adb -s SERIAL shell dumpsys SurfaceFlinger --latency LAYER` 读取播放器 SurfaceView 的实际呈现时间。0.1.6 包在 1× 下的三段播放样本中，帧间隔中位数均约为 33.2 ms，超过 50.5 ms 的间隔依次为 0/61、0/62、1/61。短时样本只覆盖该机型和片源。[播放集成测试](../integration_test/playback_test.dart) · [布局与手势测试](../test/playback_presentation_test.dart)
 
 ## 原生 CENC
 
@@ -91,9 +101,19 @@ Android 12 及以上只在当前刷新率无法整倍匹配视频帧率时请求
 
 ### 红果 App 按需播放
 
-剧单只保存 `hongguoduanju.com` 页面和预览片段时，原生客户端可在打开剧目时通过匿名设备接口补全分集并按需取流。Rust 首次播放会注册一个不含账号信息的匿名安装，保存 `device_id`、`install_id` 与访客 Cookie；后续请求复用同一身份，空响应或设备拒绝时轮换安装。播放请求按 App 的 v5 参数顺序签名，随后从 `spade_a` 派生 16 字节内容密钥。密钥只保留在 Rust 内存中，媒体由本地 CENC 代理按 Range 解密并重写容器，Flutter 播放器只看到 `127.0.0.1` 地址。[匿名设备与接口](../rust/src/hongguo/) · [Flutter 播放桥接](../lib/hongguo_playback.dart)
+当剧单仅含红果页面或预览时，原生客户端按需补全分集并请求播放信息。访客安装资料保存在本机。加密媒体的内容密钥只保留在 Rust 内存中，本地 CENC 代理按字节范围提供媒体，播放器使用 `127.0.0.1` 地址。[匿名设备与接口](../rust/src/hongguo/) · [Flutter 播放桥接](../lib/hongguo_playback.dart)
 
-App 分集列表按剧目缓存 12 小时，最多保留 12 部；播放进度、收藏和搜索仍只写入本机。Web 构建不包含该通道，在线播放继续使用片方公开 HLS 或已核验 MP4。
+清晰度面板按视频短边标记档位，同时显示宽高。仅列出本集返回的可用规格，单档片源只显示当前尺寸。手动切换必须精确匹配，新片源准备失败时继续使用原片源。后续分集缺档时选下一个较低档，若全部更高则选最低档。退出播放器后清除本次偏好。[片源筛选](../rust/src/hongguo/playback.rs) · [清晰度面板](../lib/video_quality.dart)
+
+在 PLK110 上播放《宝鼎少年传》第 1 集时，`adb shell dumpsys media.resource_manager` 显示 1920×1080、1280×720、960×540、854×480 和 640×360 五档均使用 `c2.qti.hevc.decoder`。使用 `nextjson` 0.1.6 的 2006 包逐档切换时保持暂停在 1:51。第 2 集沿用 360P，退出 7 秒后该进程已无活动解码器。重启后再打开第 2 集，清晰度恢复为 1080P，倍速保留为 1.5×。
+
+Windows 在线回归使用《搭讪之王》第 1 集（`7706112726304558105`）和第 2 集，检查暂停切档、播放中切档、准备失败、原会话撤销及下一集沿用选择。运行时需要在线片源提供相应档位。
+
+```powershell
+flutter test -d windows --dart-define=SABLEEN_VERIFY_LIVE_QUALITY=true '--name=Live Hongguo quality' integration_test/playback_test.dart
+```
+
+原生端将分集列表缓存 12 小时，最多保留 12 部作品。播放进度、收藏和最近搜索记录保存在本机。Web 版使用剧单中的公开预览和已核验片源，清晰度取决于每集提供的媒体文件。
 
 ```powershell
 $fixture = (Resolve-Path rust/tests/data/cenc-av.mp4).Path
@@ -103,13 +123,27 @@ $env:SABLEEN_HONGGUO_LIVE_EPISODE = "7706514645208534041"
 cargo test --manifest-path rust/Cargo.toml hongguo:: -- --ignored --nocapture
 ```
 
-匿名设备注册和分集接口的真实网络测试会临时生成匿名安装，不修改账号数据。若设置 `SABLEEN_FFMPEG`，播放测试还会用 FFmpeg 解码代理输出的前 3 秒；未设置时只验证取址、密钥派生和代理启动。
+在线测试使用临时访客安装资料。`live_anonymous_playback_decodes` 输出可用档位和选中的短边像素数，并调用 FFmpeg 解码本地代理输出的前 3 秒音视频。默认从 `PATH` 查找 `ffmpeg`，也可用 `SABLEEN_FFMPEG` 指定可执行文件路径。
 
 ## Web 部署
 
-Web 发行目录包含 Flutter 前端、Rust Wasm 和离线应用外壳。Flutter 构建完成后运行 `sableen-ci stage-web build/web`，生成 Service Worker 和资源摘要。部署时使用 HTTPS、HTTP 字节范围请求和 `application/wasm`，并配置 `Cross-Origin-Opener-Policy: same-origin` 与 `Cross-Origin-Embedder-Policy: credentialless`。在线播放依赖 Service Worker 和支持匿名 CORS 的片源。跨域下载还需要片源公开 `Content-Range` 响应头。[Web 构建工作流](../.github/workflows/stable.yml) · [离线资源打包](../tool/ci-rs/src/web.rs)
+Web 发行目录包含 Flutter 前端、Rust Wasm 和离线应用外壳。Flutter 构建完成后运行 `sableen-ci stage-web build/web`，生成 Service Worker 和资源摘要。部署时使用 HTTPS、HTTP 字节范围请求和 `application/wasm`，并配置 `Cross-Origin-Opener-Policy: same-origin` 与 `Cross-Origin-Embedder-Policy: credentialless`。[Web 构建工作流](../.github/workflows/stable.yml) · [离线资源打包](../tool/ci-rs/src/web.rs)
 
-本地可通过以下命令提供静态资源、实时榜单和演职员接口。默认监听 `127.0.0.1:8080`，可用 `SABLEEN_LISTEN` 覆盖。生产部署可在应用的同一 HTTPS 站点转发 `/api/discovery` 和 `/api/series/{id}/cast`。可选的 `SABLEEN_MEDIA_DIR` 指向获准分发的媒体目录，服务通过 `/authorized-media/` 提供只读 MP4 与 Range 请求。[Web 服务](../rust/src/bin/web.rs)
+Service Worker 对播放请求使用 `credentials: omit` 和 `cache: no-store`。跨域正片和 HLS 分段需要支持匿名 CORS，跨域下载还需要公开 `Content-Range` 响应头。红果公开的 360P 预览允许视频元素直接嵌入，浏览器会限制脚本读取响应内容，也可能一次读取完整片段。[媒体请求策略](../web/sableen-stream.js)
+
+在 `tool/ci` 运行 `npm ci` 安装 Chrome 测试依赖。随后在项目根目录运行以下命令，验证两个频道的公开预览解码、单档清晰度、跨作品倍速和浏览器支持时的画中画。
+
+```sh
+SABLEEN_VERIFY_PLAYBACK=false SABLEEN_VERIFY_PREVIEWS=true node tool/ci/web.cjs build/web
+```
+
+未启用片方正片审计时，Web 工作流在解压后的发行包副本中生成横竖屏样片，重新计算离线资源摘要。Chrome 验证自动接播、双向滑动、选集、暂停切档、续播、下载文件的 SHA-256 和断网重开后的实际解码尺寸。临时副本在测试结束后清理。要在本地复测，将 `sableen-ci` 和支持 `libx264`、AAC 的 FFmpeg 加入 `PATH`。片方正片验收仍需已核验的片方清单。[样片生成](../tool/ci/web-playback.cjs) · [浏览器回归](../tool/ci/web.cjs)
+
+```sh
+node tool/ci/web-playback.cjs build/web
+```
+
+本地服务提供静态资源、实时榜单、搜索和演职员接口。默认监听 `127.0.0.1:8080`，可用 `SABLEEN_LISTEN` 覆盖。生产部署可在应用的同一 HTTPS 站点转发 `/api/discovery`、`/api/search` 和 `/api/series/{id}/cast`。Web 搜索依赖官网索引，接口不可用时保留本机匹配项。可选的 `SABLEEN_MEDIA_DIR` 指向获准分发的媒体目录，服务通过 `/authorized-media/` 提供只读 MP4 与 Range 请求。[Web 服务](../rust/src/bin/web.rs)
 
 ```sh
 cargo run --release --locked --manifest-path rust/Cargo.toml --features web-server --bin sableen-web -- build/web

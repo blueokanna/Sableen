@@ -107,25 +107,28 @@ Map<String, dynamic> _encodeDrama(Drama drama) => {
 Map<String, dynamic> _encodeEpisode(Episode episode) => {
   'id': episode.id,
   'title': episode.title,
-  'url': episode.url,
-  'clearKeyUrl': episode.clearKeyUrl,
-  'page': episode.page,
-  'bytes': episode.bytes,
-  'sha256': episode.sha256,
-  'mirrors': episode.mirrors,
-  'encodings': [
-    for (final file in episode.encodings ?? const <VideoEncoding>[])
-      {
-        'width': file.width,
-        'height': file.height,
-        'url': file.url,
-        'bytes': file.bytes,
-        'sha256': file.sha256,
-        'clearKeyUrl': file.clearKeyUrl,
-      },
-  ],
-  'durationMs': episode.durationMs,
-  'listedMs': episode.listedMs,
+  if (episode.url.isNotEmpty) 'url': episode.url,
+  'clearKeyUrl': ?episode.clearKeyUrl,
+  'page': ?episode.page,
+  'bytes': ?episode.bytes,
+  'sha256': ?episode.sha256,
+  'mirrors': ?episode.mirrors,
+  // Keep the v1 array for compatibility with existing installations.
+  'encodings': episode.encodings == null
+      ? const []
+      : [
+          for (final file in episode.encodings ?? const <VideoEncoding>[])
+            {
+              'width': file.width,
+              'height': file.height,
+              'url': file.url,
+              'bytes': file.bytes,
+              'sha256': file.sha256,
+              'clearKeyUrl': file.clearKeyUrl,
+            },
+        ],
+  'durationMs': ?episode.durationMs,
+  'listedMs': ?episode.listedMs,
 };
 
 Drama _decodeDrama(Object? source, {required bool legacy}) {
@@ -179,7 +182,9 @@ Episode _decodeEpisode(Object? source) {
     mirrors: mirrors == null
         ? null
         : _stringList(mirrors, maxItems: 16, maxLength: 8192),
-    encodings: [for (final file in encodings) _decodeEncoding(file)],
+    encodings: encodings.isEmpty
+        ? const []
+        : [for (final file in encodings) _decodeEncoding(file)],
     durationMs: _optionalInteger(source['durationMs'], min: 0, max: 1 << 40),
     listedMs: _optionalInteger(source['listedMs'], min: 0, max: 1 << 40),
   );

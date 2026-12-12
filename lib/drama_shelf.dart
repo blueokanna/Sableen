@@ -40,13 +40,24 @@ class DramaShelf extends StatelessWidget {
         ),
       );
     }
+    final indices = {
+      for (final (index, title) in titles.indexed) title.id: index,
+    };
+    final theme = Theme.of(context);
+    final textScale = MediaQuery.textScalerOf(context);
+    final density = MediaQuery.devicePixelRatioOf(context);
+    // Scrolling changes the sliver constraints every frame. Keep the child
+    // delegate until the available width or the shelf's inputs change.
+    double? gridWidth;
+    late Widget grid;
     return SliverLayoutBuilder(
       builder: (context, constraints) {
+        if (gridWidth == constraints.crossAxisExtent) return grid;
+        gridWidth = constraints.crossAxisExtent;
         const gap = 12.0;
         final width =
             (constraints.crossAxisExtent - gap * (columns - 1)) / columns;
         final horizontal = columns == 1 || width >= 340;
-        final theme = Theme.of(context);
         final colors = theme.colorScheme;
         final titleStyle =
             (horizontal && width >= 340
@@ -59,7 +70,6 @@ class DramaShelf extends StatelessWidget {
         );
         final statusStyle = theme.textTheme.bodySmall!;
         const statusLines = 2;
-        final textScale = MediaQuery.textScalerOf(context);
         double lineHeight(TextStyle style) =>
             textScale.scale(style.fontSize!) * (style.height ?? 1.4);
         final textHeight =
@@ -70,10 +80,11 @@ class DramaShelf extends StatelessWidget {
                 32 + textHeight + lineHeight(categoryStyle),
               )
             : width * 1.34 + textHeight + 24 + (history ? 8 : 0);
-        final indices = {
-          for (final (index, title) in titles.indexed) title.id: index,
-        };
-        return SliverGrid.builder(
+        final posterWidth = horizontal
+            ? math.min(width * .38, extent * .76)
+            : width;
+        final pixels = (posterWidth * math.min(2.5, density) / 32).ceil() * 32;
+        return grid = SliverGrid.builder(
           gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
             crossAxisCount: columns,
             crossAxisSpacing: gap,
@@ -106,13 +117,6 @@ class DramaShelf extends StatelessWidget {
                 : origin == Publisher.comic
                 ? context.zh('红果漫剧', '紅果漫劇')
                 : context.zh('红果短剧', '紅果短劇');
-            final posterWidth = horizontal
-                ? math.min(width * .38, extent * .76)
-                : width;
-            final pixels =
-                (posterWidth * MediaQuery.devicePixelRatioOf(context) / 32)
-                    .ceil() *
-                32;
             final asset = library.posters[drama.id];
             final ImageProvider original = asset != null
                 ? AssetImage(asset)

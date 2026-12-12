@@ -1,52 +1,55 @@
-import 'package:shared_preferences/shared_preferences.dart';
-
+import 'hongguo_session.dart';
 import 'playback_deadline.dart';
+import 'playback_source.dart';
 import 'src/rust/api/hongguo.dart';
 import 'src/rust/api/library.dart';
 import 'src/rust/api/media.dart';
-
-const hongguoProfileKey = 'hongguo.profile.v1';
 
 /// Resolves one Hongguo episode through the anonymous device API and returns
 /// the loopback URL served by the Rust CENC proxy.
 ///
 /// The profile (install identifiers plus guest cookies) is persisted so the
 /// same anonymous device is reused. It contains no account credentials.
-Future<String> openHongguoMedia(
-  Episode episode, {
+Future<PlaybackSource> openHongguoMedia(
+  Episode episode,
+  PlaybackRequest request, {
   required Future<String> Function(Uri) route,
 }) async {
-  final store = SharedPreferencesAsync();
-  final profile = await store.getString(hongguoProfileKey) ?? '';
-  final apiRoute = await route(
-    Uri.parse('https://api5-normal-sinfonlinea.fqnovel.com/'),
+  final apiRoute = await route(hongguoOrigin);
+  request.checkActive();
+  final resolution = await hongguoSession.run<HongguoPlayback>((profile) {
+    request.checkActive();
+    return resolveHongguoPlayback(
+      profileJson: profile,
+      episodeId: episode.id,
+      proxyRoute: apiRoute,
+      preferredShortEdge: request.shortEdge,
+    ).withPlaybackDeadline(
+      const Duration(seconds: 75),
+      (lateResult) => discardHongguoPlayback(token: lateResult.token),
+    );
+  }, (value) => value.profileJson);
+  PlaybackSource source(String url) => PlaybackSource(
+    url,
+    qualities: resolution.qualities,
+    selected: resolution.selected,
   );
-  final resolution =
-      await resolveHongguoPlayback(
-        profileJson: profile,
-        episodeId: episode.id,
-        proxyRoute: apiRoute,
-      ).withPlaybackDeadline(
-        const Duration(seconds: 75),
-        (lateResult) => discardHongguoPlayback(token: lateResult.token),
-      );
   var token = resolution.token;
   try {
-    try {
-      await store.setString(hongguoProfileKey, resolution.profileJson);
-    } on Exception {
-      // Playback must not depend on persistence; the next launch may register
-      // another anonymous device instead.
+    request.checkActive();
+    if (request.exact && resolution.selected != request.shortEdge) {
+      throw const FormatException('Selected resolution is no longer available');
     }
-    if (!resolution.encrypted) return resolution.streamUrl;
+    if (!resolution.encrypted) return source(resolution.streamUrl);
     final mediaRoute = await route(Uri.parse(resolution.streamUrl));
+    request.checkActive();
     final url = await startHongguoPlayback(token: token, proxyRoute: mediaRoute)
         .withPlaybackDeadline(
           const Duration(seconds: 30),
           (url) => closeCencPlayback(url: url),
         );
     token = '';
-    return url;
+    return source(url);
   } finally {
     if (token.isNotEmpty) await discardHongguoPlayback(token: token);
   }
@@ -54,5 +57,4 @@ Future<String> openHongguoMedia(
 
 /// Forgets the current anonymous installation. The next playback registers a
 /// fresh device.
-Future<void> resetHongguoProfile() =>
-    SharedPreferencesAsync().remove(hongguoProfileKey);
+Future<void> resetHongguoProfile() => hongguoSession.reset();

@@ -13,7 +13,7 @@ use super::sign;
 use super::tt;
 use crate::api::discovery::{PublicSearch, PublicTitle};
 use crate::api::library::valid_address;
-use crate::http::routed_clients_with;
+use crate::http::api_clients;
 use courierust::courierust_http::header::HeaderName;
 use courierust::courierust_http::method::Method;
 use nextjson::{Decoder, NsonDeserialize, Value};
@@ -165,7 +165,7 @@ fn request(
     .map_err(LookupFailure::Other)?;
     let url = format!("{SEARCH_ORIGIN}{SEARCH_PATH}?{}", signed.query);
     let mut error = String::from("no supported system proxy route");
-    for client in routed_clients_with(route, MAX_BODY, Duration::from_secs(12)) {
+    for client in api_clients(route, MAX_BODY) {
         let mut request = client
             .request(&url, Method::GET)
             .header("User-Agent", SEARCH_UA)
@@ -470,7 +470,7 @@ fn episode_count(video: &Value) -> Option<u32> {
     .filter(|count| (1..=MAX_EPISODES).contains(count))
 }
 
-fn nested_text<'a>(value: &'a Value, first: &str, second: &str, third: &str) -> Option<String> {
+fn nested_text(value: &Value, first: &str, second: &str, third: &str) -> Option<String> {
     value
         .get(first)?
         .get(second)?

@@ -5,11 +5,21 @@ import 'package:native_proxy_resolver/native_proxy_resolver.dart';
 import 'episode_media.dart';
 import 'hongguo_playback.dart';
 import 'playback_deadline.dart';
+import 'playback_source.dart';
 import 'publisher_stream.dart';
 import 'src/rust/api/library.dart';
 import 'src/rust/api/media.dart';
 
-Future<String> systemMediaRoute(Uri uri) async {
+final _routes = <Uri, Future<String>>{};
+
+Future<String> systemMediaRoute(Uri uri) => _routes.putIfAbsent(
+  uri,
+  () => _resolveRoute(uri).whenComplete(() {
+    _routes.remove(uri);
+  }),
+);
+
+Future<String> _resolveRoute(Uri uri) async {
   final result = await SystemProxy.resolveDetailed(uri)
       .timeout(const Duration(seconds: 12));
   if (result.error != null &&
@@ -30,9 +40,13 @@ bool prefetchableMedia(Episode episode) =>
     !episode.needsHongguoAppStream &&
     isPublisherEpisode(episode);
 
-Future<String?> prepareCencPlayback(Episode episode, String? local) async {
+Future<PlaybackSource?> prepareCencPlayback(
+  Episode episode,
+  String? local,
+  PlaybackRequest request,
+) async {
   if (local == null && episode.needsHongguoAppStream) {
-    return openHongguoMedia(episode, route: systemMediaRoute);
+    return openHongguoMedia(episode, request, route: systemMediaRoute);
   }
   final license = episode.clearKeyUrl;
   if (license == null) return null;
@@ -46,20 +60,36 @@ Future<String?> prepareCencPlayback(Episode episode, String? local) async {
         : Future.value('DIRECT'),
     systemMediaRoute(Uri.parse(license)),
   ).wait;
-  return openLicensedCencPlayback(
-    source: local ?? episode.url,
-    size: size,
-    licenseUrl: license,
-    mediaRoute: mediaRoute,
-    licenseRoute: licenseRoute,
-  ).withPlaybackDeadline(
-    const Duration(seconds: 30),
-    (url) => closeCencPlayback(url: url),
+  request.checkActive();
+  final url =
+      await openLicensedCencPlayback(
+        source: local ?? episode.url,
+        size: size,
+        licenseUrl: license,
+        mediaRoute: mediaRoute,
+        licenseRoute: licenseRoute,
+      ).withPlaybackDeadline(
+        const Duration(seconds: 30),
+        (url) => closeCencPlayback(url: url),
+      );
+  return PlaybackSource(url);
+}
+
+final _playlists = <(String, int?), Future<String>>{};
+
+Future<String> mediaUrl(Episode episode) {
+  if (!isPublisherEpisode(episode)) return Future.value(episode.url);
+  // A prefetch can still be resolving when the viewer skips to the episode.
+  final key = (episode.url, episode.durationMs);
+  return _playlists.putIfAbsent(
+    key,
+    () => _playlistUrl(episode).whenComplete(() {
+      _playlists.remove(key);
+    }),
   );
 }
 
-Future<String> mediaUrl(Episode episode) async {
-  if (!isPublisherEpisode(episode)) return episode.url;
+Future<String> _playlistUrl(Episode episode) async {
   final proxy = await systemMediaRoute(Uri.parse(episode.url));
   final playlist = await publisherPlaylist(proxy, episode);
   await publisherSegments(

@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:dynamic_color/dynamic_color.dart';
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -13,9 +14,12 @@ import 'src/rust/frb_generated.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+  final mobile =
+      defaultTargetPlatform == TargetPlatform.android ||
+      defaultTargetPlatform == TargetPlatform.iOS;
   PaintingBinding.instance.imageCache
-    ..maximumSize = 96
-    ..maximumSizeBytes = 24 * 1024 * 1024;
+    ..maximumSize = mobile ? 48 : 96
+    ..maximumSizeBytes = (mobile ? 16 : 24) << 20;
   runApp(const Sableen());
 }
 
@@ -42,9 +46,11 @@ class _SableenState extends State<Sableen> {
         await RustLib.init();
         bridge = true;
       }
-      await initializePlayback();
-      await prefs.restore();
-      await library.restore();
+      await Future.wait([
+        initializePlayback(),
+        prefs.restore(),
+        library.restore(),
+      ]);
       if (mounted) setState(() => ready = true);
     } catch (_) {
       if (mounted) setState(() => failed = true);
